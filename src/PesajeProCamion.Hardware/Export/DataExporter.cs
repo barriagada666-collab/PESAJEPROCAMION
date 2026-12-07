@@ -780,7 +780,17 @@ public static class DataExporter
     private static string EscapeCsv(string? value)
     {
         string s = value ?? string.Empty;
-        return s.Contains(';') || s.Contains('"') || s.Contains('\n')
+        if (s.Length > 0)
+        {
+            char first = s[0];
+            bool isUnsafeFormula = first is '=' or '+' or '@' or '\t' or '\r' ||
+                                   (first == '-' && !double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out _));
+            if (isUnsafeFormula)
+            {
+                s = "'" + s;
+            }
+        }
+        return s.Contains(';') || s.Contains('"') || s.Contains('\n') || s.Contains('\r')
             ? $"\"{s.Replace("\"", "\"\"", StringComparison.Ordinal)}\""
             : s;
     }

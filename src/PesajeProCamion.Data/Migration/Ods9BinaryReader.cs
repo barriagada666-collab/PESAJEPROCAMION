@@ -48,10 +48,23 @@ public sealed class Ods9BinaryReader
         {
             throw new InvalidDataException("El archivo GDB es demasiado pequeño para contener una cabecera ODS válida.");
         }
+        if (_raw[0] != 0x01)
+        {
+            throw new InvalidDataException("El archivo origen no comienza con una página de cabecera InterBase/Firebird válida (pag_header=0x01).");
+        }
 
         _pageSize = BinaryPrimitives.ReadUInt16LittleEndian(_raw.AsSpan(16, 2));
         OdsMajor = BinaryPrimitives.ReadUInt16LittleEndian(_raw.AsSpan(18, 2));
         OdsMinor = BinaryPrimitives.ReadUInt16LittleEndian(_raw.AsSpan(62, 2));
+        if (_pageSize is not (1024 or 2048 or 4096 or 8192 or 16384) || _raw.Length < _pageSize)
+        {
+            throw new InvalidDataException($"Tamaño de página ODS inválido ({_pageSize} bytes) o archivo truncado.");
+        }
+        if (OdsMajor is < 8 or > 12)
+        {
+            throw new InvalidDataException($"Versión ODS no soportada ({OdsMajor}.{OdsMinor}). Se esperaba una base legacy InterBase/Firebird ODS 8-12.");
+        }
+
         OldestTransaction = BinaryPrimitives.ReadInt32LittleEndian(_raw.AsSpan(28, 4));
         OldestActive = BinaryPrimitives.ReadInt32LittleEndian(_raw.AsSpan(32, 4));
         NextTransaction = BinaryPrimitives.ReadInt32LittleEndian(_raw.AsSpan(36, 4));

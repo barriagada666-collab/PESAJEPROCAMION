@@ -63,13 +63,9 @@ public static class WeighingCalculator
             return new ResultadoValidacionTara(false, "El peso bruto actual debe superar la tara registrada.");
         }
 
-        if (config.PorcentajeTara > 0 && nuevoBrutoOpcional is > 0)
+        if (config.PorcentajeTara < 0)
         {
-            double maxPermitido = camion.Tara * (1.0 + config.PorcentajeTara / 100.0);
-            if (camion.Tara <= 0 || maxPermitido <= 0)
-            {
-                return new ResultadoValidacionTara(false, "Parámetro de porcentaje de tara inválido.");
-            }
+            return new ResultadoValidacionTara(false, "Parámetro de porcentaje de tara inválido.");
         }
 
         return new ResultadoValidacionTara(true, "Tara registrada vigente.");

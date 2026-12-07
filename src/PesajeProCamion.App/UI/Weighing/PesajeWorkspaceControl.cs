@@ -78,6 +78,7 @@ public sealed class PesajeWorkspaceControl : UserControl
     private int _maxBrutoMop;
     private int _currentWeightKg;
     private bool _currentStable = true;
+    private bool _isSaving;
 
     public PesajeWorkspaceControl(AppServices services)
     {
@@ -165,7 +166,7 @@ public sealed class PesajeWorkspaceControl : UserControl
         _lblEmp.ForeColor = Color.White;
         _lblEmp.BackColor = Color.Transparent;
         _lblEmp.AutoEllipsis = true;
-        _lblEmp.Font = new Font("Segoe UI", 12.5f, FontStyle.Bold);
+        _lblEmp.Font = AppTheme.FontHeaderCompany;
         _lblEmp.Text = string.IsNullOrWhiteSpace(_services.BasculaActual.NombreEmpresa) ? "BÁSCULA COMERCIAL" : _services.BasculaActual.NombreEmpresa;
 
         _lblModoOperacion.Dock = DockStyle.Top;
@@ -173,7 +174,7 @@ public sealed class PesajeWorkspaceControl : UserControl
         _lblModoOperacion.ForeColor = AppTheme.LcdDigitOn;
         _lblModoOperacion.BackColor = Color.Transparent;
         _lblModoOperacion.AutoEllipsis = true;
-        _lblModoOperacion.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        _lblModoOperacion.Font = AppTheme.FontChartTitle;
         _lblModoOperacion.Text = "MODO: PRIMER PESAJE / NUEVO INGRESO";
 
         _lblEstadoBalanza.Dock = DockStyle.Fill;
@@ -727,13 +728,13 @@ public sealed class PesajeWorkspaceControl : UserControl
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = isNeto ? AppTheme.GoldSoft : AppTheme.GoldAccent,
-            Font = new Font("Segoe UI", isNeto ? 11f : 9.75f, FontStyle.Bold)
+            Font = isNeto ? AppTheme.FontNetoLabel : AppTheme.FontBodyBoldLarge
         }, 0, row);
         num.Dock = DockStyle.Fill;
         num.Margin = new Padding(0, 2, 0, 2);
         num.BackColor = AppTheme.LcdBackground;
         num.ForeColor = isNeto ? Color.FromArgb(120, 255, 175) : AppTheme.LcdDigitOn;
-        num.Font = new Font("Consolas", isNeto ? 17.5f : 14f, FontStyle.Bold);
+        num.Font = isNeto ? AppTheme.FontLcdNeto : AppTheme.FontLcdWeight;
         num.TextAlign = HorizontalAlignment.Right;
         tbl.Controls.Add(num, 1, row);
     }
@@ -930,6 +931,10 @@ public sealed class PesajeWorkspaceControl : UserControl
 
     private async Task SaveWeighingAsync()
     {
+        if (_isSaving)
+        {
+            return;
+        }
         if (!PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.AgregarRegistro))
         {
             MessageBox.Show(this, "No está autorizado para registrar pesajes.", "Permisos", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -951,6 +956,8 @@ public sealed class PesajeWorkspaceControl : UserControl
             return;
         }
 
+        _isSaving = true;
+        _btnGrabarPanel.Enabled = false;
         try
         {
             DateTime now = DateTime.Now;
@@ -1060,8 +1067,13 @@ public sealed class PesajeWorkspaceControl : UserControl
         }
         catch (Exception ex)
         {
-            AppLogger.Error("Pesaje", "Error guardando pesaje comercial.", ex);
-            MessageBox.Show(this, $"Error guardando pesaje:\r\n{ex.Message}", "Error BD", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            string corrId = AppLogger.ErrorCorrelated("Pesaje", "Error guardando pesaje comercial.", ex);
+            MessageBox.Show(this, $"Error guardando pesaje (Ref: {corrId}):\r\n{AppLogger.SanitizeText(ex.Message)}", "Error BD", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _isSaving = false;
+            if (!IsDisposed) _btnGrabarPanel.Enabled = true;
         }
     }
 
@@ -1082,9 +1094,12 @@ public sealed class PesajeWorkspaceControl : UserControl
             return;
         }
 
-        await _services.Weighing.EliminarTransitoAsync(tr.FolioPesaje, _services.UsuarioActual?.Id ?? 0, "Anulado desde pantalla de pesaje");
-        await RefreshTransitoAsync();
-        if (_transitoActivo?.FolioPesaje == tr.FolioPesaje) ClearForm();
+        await AppTheme.SafeLoadAsync(this, "Eliminar Tránsito", async () =>
+        {
+            await _services.Weighing.EliminarTransitoAsync(tr.FolioPesaje, _services.UsuarioActual?.Id ?? 0, "Anulado desde pantalla de pesaje");
+            await RefreshTransitoAsync();
+            if (_transitoActivo?.FolioPesaje == tr.FolioPesaje) ClearForm();
+        });
     }
 
     private async Task OpenMopWeighingAsync()
@@ -1163,7 +1178,7 @@ public sealed class PesajeWorkspaceControl : UserControl
     {
         string cod = _txtProductoCod.Text.Trim();
         if (string.IsNullOrEmpty(cod)) { _txtProductoNombre.Text = string.Empty; return; }
-        Producto? p = (await _services.Catalogs.GetProductosAsync()).FirstOrDefault(x => string.Equals(x.Codigo, cod, StringComparison.OrdinalIgnoreCase));
+        Producto? p = await _services.Catalogs.GetProductoAsync(cod);
         if (p is not null) _txtProductoNombre.Text = p.Descripcion;
     }
 
@@ -1171,7 +1186,7 @@ public sealed class PesajeWorkspaceControl : UserControl
     {
         string cod = _txtOrigenCod.Text.Trim();
         if (string.IsNullOrEmpty(cod)) { _txtOrigenNombre.Text = string.Empty; return; }
-        Origen? o = (await _services.Catalogs.GetOrigenesAsync()).FirstOrDefault(x => string.Equals(x.Codigo, cod, StringComparison.OrdinalIgnoreCase));
+        Origen? o = await _services.Catalogs.GetOrigenAsync(cod);
         if (o is not null) _txtOrigenNombre.Text = o.Descripcion;
     }
 
@@ -1179,7 +1194,7 @@ public sealed class PesajeWorkspaceControl : UserControl
     {
         string cod = _txtDestinoCod.Text.Trim();
         if (string.IsNullOrEmpty(cod)) { _txtDestinoNombre.Text = string.Empty; return; }
-        Destino? d = (await _services.Catalogs.GetDestinosAsync()).FirstOrDefault(x => string.Equals(x.Codigo, cod, StringComparison.OrdinalIgnoreCase));
+        Destino? d = await _services.Catalogs.GetDestinoAsync(cod);
         if (d is not null) _txtDestinoNombre.Text = d.Descripcion;
     }
 
@@ -1187,7 +1202,7 @@ public sealed class PesajeWorkspaceControl : UserControl
     {
         string cod = _txtTranspCod.Text.Trim();
         if (string.IsNullOrEmpty(cod)) { _txtTranspNombre.Text = string.Empty; return; }
-        Transportista? t = (await _services.Catalogs.GetTransportistasAsync()).FirstOrDefault(x => string.Equals(x.Rut, cod, StringComparison.OrdinalIgnoreCase));
+        Transportista? t = await _services.Catalogs.GetTransportistaAsync(cod);
         if (t is not null) _txtTranspNombre.Text = t.Nombre;
     }
 
@@ -1195,7 +1210,7 @@ public sealed class PesajeWorkspaceControl : UserControl
     {
         string cod = _txtChoferCod.Text.Trim();
         if (string.IsNullOrEmpty(cod)) { _txtChoferNombre.Text = string.Empty; return; }
-        Chofer? ch = (await _services.Catalogs.GetChoferesAsync()).FirstOrDefault(x => string.Equals(x.Rut, cod, StringComparison.OrdinalIgnoreCase));
+        Chofer? ch = await _services.Catalogs.GetChoferAsync(cod);
         if (ch is not null) _txtChoferNombre.Text = ch.Nombre;
     }
 

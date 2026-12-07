@@ -58,6 +58,7 @@ public sealed class ReportsWorkspaceControl : UserControl
     private StandardTableReport? _currentReport;
     private string _currentTitle = "Informe de Pesaje";
     private bool _suppressReactive;
+    private CancellationTokenSource? _generateCts;
 
     public ReportsWorkspaceControl(AppServices services)
     {
@@ -73,12 +74,32 @@ public sealed class ReportsWorkspaceControl : UserControl
     {
         if (disposing)
         {
+            _generateCts?.Cancel();
+            _generateCts?.Dispose();
+            _generateCts = null;
             _tt.Dispose();
         }
         base.Dispose(disposing);
     }
 
     public async Task GenerateAsync()
+    {
+        _generateCts?.Cancel();
+        _generateCts?.Dispose();
+        _generateCts = new CancellationTokenSource();
+        CancellationToken ct = _generateCts.Token;
+
+        try
+        {
+            await GenerateCoreAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // Consulta reemplazada por una selección más reciente del usuario
+        }
+    }
+
+    private async Task GenerateCoreAsync(CancellationToken ct)
     {
         DateTime desde = _dtDesde.Value.Date;
         DateTime hasta = _dtHasta.Value.Date;
@@ -91,11 +112,14 @@ public sealed class ReportsWorkspaceControl : UserControl
 
         if (isAnalyticsMode)
         {
-            _rawRangeCache = await _services.Weighing.QueryPesajesAsync(
+            List<Pesaje> loaded = await _services.Weighing.QueryPesajesAsync(
                 desde: desde,
                 hasta: hasta,
                 incluirAnulados: true,
-                maxRows: 50000);
+                maxRows: 50000,
+                ct: ct);
+            ct.ThrowIfCancellationRequested();
+            _rawRangeCache = loaded;
             PopulateSlicerDropdowns(_rawRangeCache);
             ApplyAnalyticsFilters();
             return;
@@ -111,31 +135,31 @@ public sealed class ReportsWorkspaceControl : UserControl
         {
             case 1:
             {
-                List<Pesaje> items = await _services.Weighing.QueryPesajesAsync(desde, hasta, clienteRut: string.IsNullOrEmpty(key) ? null : key, incluirAnulados: false);
+                List<Pesaje> items = await _services.Weighing.QueryPesajesAsync(desde, hasta, clienteRut: string.IsNullOrEmpty(key) ? null : key, incluirAnulados: false, ct: ct);
                 PopulatePesajesReport(items.OrderBy(p => p.NombreCliente).ThenBy(p => p.FolioPesaje).ToList(), "Informe por Cliente");
                 break;
             }
             case 2:
             {
-                List<Pesaje> items = await _services.Weighing.QueryPesajesAsync(desde, hasta, patente: string.IsNullOrEmpty(key) ? null : key, incluirAnulados: false);
+                List<Pesaje> items = await _services.Weighing.QueryPesajesAsync(desde, hasta, patente: string.IsNullOrEmpty(key) ? null : key, incluirAnulados: false, ct: ct);
                 PopulatePesajesReport(items.OrderBy(p => p.Patente).ThenBy(p => p.FolioPesaje).ToList(), "Informe por Patente");
                 break;
             }
             case 3:
             {
-                List<Pesaje> items = await _services.Weighing.QueryPesajesAsync(desde, hasta, productoCod: string.IsNullOrEmpty(key) ? null : key, incluirAnulados: false);
+                List<Pesaje> items = await _services.Weighing.QueryPesajesAsync(desde, hasta, productoCod: string.IsNullOrEmpty(key) ? null : key, incluirAnulados: false, ct: ct);
                 PopulatePesajesReport(items.OrderBy(p => p.NombreProducto).ThenBy(p => p.FolioPesaje).ToList(), "Informe por Producto");
                 break;
             }
             case 4:
             {
-                List<Pesaje> items = await _services.Weighing.QueryPesajesAsync(desde, hasta, transpRut: string.IsNullOrEmpty(key) ? null : key, incluirAnulados: false);
+                List<Pesaje> items = await _services.Weighing.QueryPesajesAsync(desde, hasta, transpRut: string.IsNullOrEmpty(key) ? null : key, incluirAnulados: false, ct: ct);
                 PopulatePesajesReport(items.OrderBy(p => p.NombreTransportista).ThenBy(p => p.FolioPesaje).ToList(), "Informe por Transportista");
                 break;
             }
             case 5:
             {
-                List<TaraCamionReporte> taras = await _services.Weighing.GetTarasCamionesReporteAsync(soloTarareg: !string.IsNullOrEmpty(key));
+                List<TaraCamionReporte> taras = await _services.Weighing.GetTarasCamionesReporteAsync(soloTarareg: !string.IsNullOrEmpty(key), ct: ct);
                 SetGrid(
                     ["Patente", "Acoplado", "Transportista", "Chofer", "Tara (kg)", "Fecha Tara", "Hora", "Tara Reg.", "Vencimiento (días)"],
                     taras.Select(t => (IReadOnlyList<object?>)
@@ -150,7 +174,7 @@ public sealed class ReportsWorkspaceControl : UserControl
             }
             case 6:
             {
-                List<ResumenTurno> turnos = await _services.Weighing.GetTonelajePorTurnoAsync(desde, hasta);
+                List<ResumenTurno> turnos = await _services.Weighing.GetTonelajePorTurnoAsync(desde, hasta, ct);
                 SetGrid(
                     ["Turno", "Descripción", "Pesajes", "Total Bruto (kg)", "Total Tara (kg)", "Total Neto (kg)", "Toneladas Netas"],
                     turnos.Select(t => (IReadOnlyList<object?>)
@@ -163,7 +187,7 @@ public sealed class ReportsWorkspaceControl : UserControl
             }
             case 7:
             {
-                List<RegistroTransitoAnulado> anul = await _services.Weighing.GetTransitoAnuladoAsync(desde, hasta);
+                List<RegistroTransitoAnulado> anul = await _services.Weighing.GetTransitoAnuladoAsync(desde, hasta, ct);
                 bool showFardos = _services.TicketFields.MostrarFardos;
                 var hdrs = new List<string> { "N° Folio", "Patente", "Cliente", "Producto" };
                 if (showFardos) hdrs.Add("Fardos");
@@ -183,7 +207,7 @@ public sealed class ReportsWorkspaceControl : UserControl
             }
             case 8:
             {
-                List<PesajeMop> mops = await _services.Mop.GetPesajesMopAsync(desde, hasta);
+                List<PesajeMop> mops = await _services.Mop.GetPesajesMopAsync(desde, hasta, ct);
                 SetGrid(
                     ["Folio MOP", "Fecha", "Hora", "Patente", "Tipo MOP", "Largo", "Bruto (kg)", "Máximo (kg)", "Sobrepeso", "Estado"],
                     mops.Select(m => (IReadOnlyList<object?>)
@@ -197,7 +221,7 @@ public sealed class ReportsWorkspaceControl : UserControl
             }
             case 9:
             {
-                List<LogIngreso> logs = await _services.Security.GetLogsIngresoAsync(desde, hasta);
+                List<LogIngreso> logs = await _services.Security.GetLogsIngresoAsync(desde, hasta, ct: ct);
                 SetGrid(
                     ["ID", "Fecha", "Hora", "Usuario", "Sistema", "Acción", "Turno"],
                     logs.Select(l => (IReadOnlyList<object?>)
@@ -211,7 +235,7 @@ public sealed class ReportsWorkspaceControl : UserControl
             }
             case 10:
             {
-                List<AuditLogEntry> audits = await _services.Security.GetAuditLogsAsync(desde, hasta);
+                List<AuditLogEntry> audits = await _services.Security.GetAuditLogsAsync(desde, hasta, ct);
                 if (audits.Count == 0)
                 {
                     IReadOnlyList<Domain.Diagnostics.AppLogEntry> localEvents = Domain.Diagnostics.AppLogger.GetEntries()

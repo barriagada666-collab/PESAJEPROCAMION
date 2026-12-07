@@ -41,8 +41,10 @@ public sealed class UsuariosForm : Form
     private readonly CheckBox _chkJefe = new();
     private readonly Label _lblMode = new();
 
+    private Button? _btnSave;
     private List<Usuario> _usuarios = [];
     private Usuario? _editing;
+    private bool _isSaving;
 
     public UsuariosForm(AppServices services)
     {
@@ -92,9 +94,9 @@ public sealed class UsuariosForm : Form
         AppTheme.StyleSecondaryButton(btnNew, AppIcon.Add, "Nuevo Usuario", "Crear una nueva cuenta de acceso", AppTheme.AccentEmerald, _tt);
         btnNew.Click += (_, _) => StartNewUser();
 
-        var btnSave = new Button { Size = new Size(156, 34) };
-        AppTheme.StylePrimaryButton(btnSave, AppIcon.Save, "Guardar Usuario", "Guardar datos, clave y permisos del usuario", _tt);
-        btnSave.Click += async (_, _) => await SaveUserAsync();
+        _btnSave = new Button { Size = new Size(156, 34) };
+        AppTheme.StylePrimaryButton(_btnSave, AppIcon.Save, "Guardar Usuario", "Guardar datos, clave y permisos del usuario", _tt);
+        _btnSave.Click += async (_, _) => await SaveUserAsync();
 
         var btnResetPw = new Button { Size = new Size(164, 34) };
         AppTheme.StyleSecondaryButton(btnResetPw, AppIcon.Key, "Restablecer Clave", "Asignar nueva contraseña al usuario seleccionado", AppTheme.NavyPrimary, _tt);
@@ -112,7 +114,7 @@ public sealed class UsuariosForm : Form
         AppTheme.StyleSecondaryButton(btnExport, AppIcon.ExportExcel, "Exportar Excel", "Exportar listado de usuarios y permisos a .xlsx", AppTheme.AccentEmerald, _tt);
         btnExport.Click += (_, _) => ExportExcel();
 
-        toolbar.Controls.AddRange([btnNew, btnSave, btnResetPw, btnToggle, btnDel, btnExport]);
+        toolbar.Controls.AddRange([btnNew, _btnSave, btnResetPw, btnToggle, btnDel, btnExport]);
 
         var footerBar = new FlowLayoutPanel
         {
@@ -520,6 +522,10 @@ public sealed class UsuariosForm : Form
 
     private async Task SaveUserAsync()
     {
+        if (_isSaving)
+        {
+            return;
+        }
         if (!PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.AdministrarUsuarios))
         {
             MessageBox.Show(this, "No está autorizado para administrar usuarios.", "Seguridad", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -545,6 +551,8 @@ public sealed class UsuariosForm : Form
             return;
         }
 
+        _isSaving = true;
+        if (_btnSave is not null) _btnSave.Enabled = false;
         try
         {
             _editing.Nombre = _txtNombre.Text.Trim();
@@ -568,6 +576,11 @@ public sealed class UsuariosForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(this, $"No se pudo guardar el usuario:\r\n{ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _isSaving = false;
+            if (_btnSave is not null && !IsDisposed) _btnSave.Enabled = true;
         }
     }
 

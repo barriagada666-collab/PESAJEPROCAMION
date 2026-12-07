@@ -131,13 +131,13 @@ public sealed class GestionPesajesControl : UserControl
         };
         var hostFardos = new ToolStripControlHost(_chkVerFardos) { Margin = new Padding(6, 2, 2, 2) };
 
-        btnConsultar.Click += async (_, _) => await RefreshAsync();
-        btnNuevo.Click += async (_, _) => await CreateTicketAsync();
-        btnVisualizar.Click += async (_, _) => await ViewSelectedTicketAsync();
-        btnModificar.Click += async (_, _) => await ModifySelectedAsync();
-        btnDividir.Click += async (_, _) => await SplitSelectedAsync();
-        btnCompletar.Click += async (_, _) => await CompleteInProcessAsync();
-        btnAnular.Click += async (_, _) => await ToggleAnularSelectedAsync();
+        btnConsultar.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Consultar Pesajes", RefreshAsync);
+        btnNuevo.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Nuevo Ticket", CreateTicketAsync);
+        btnVisualizar.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Visualizar Ticket", ViewSelectedTicketAsync);
+        btnModificar.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Modificar Ticket", ModifySelectedAsync);
+        btnDividir.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Dividir Ticket", SplitSelectedAsync);
+        btnCompletar.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Completar En Proceso", CompleteInProcessAsync);
+        btnAnular.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Anular / Reactivar", ToggleAnularSelectedAsync);
         btnImprimir.Click += (_, _) => PrintSelected();
         btnImprimirLista.Click += (_, _) => PrintList();
         btnPdf.Click += (_, _) => ExportPdf();
