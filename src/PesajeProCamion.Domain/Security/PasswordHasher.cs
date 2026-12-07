@@ -33,13 +33,20 @@ public static class PasswordHasher
         {
             string[] parts = storedHashOrPlaintext.Split('$');
             if (parts.Length != 4 ||
-                !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int iterations))
+                !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int iterations) ||
+                iterations is < 1 or > 1_000_000)
             {
                 return false;
             }
 
-            byte[] salt = Convert.FromBase64String(parts[2]);
-            byte[] expectedKey = Convert.FromBase64String(parts[3]);
+            if (!TryDecodeBase64(parts[2], out byte[] salt) ||
+                !TryDecodeBase64(parts[3], out byte[] expectedKey) ||
+                salt.Length == 0 ||
+                expectedKey.Length == 0)
+            {
+                return false;
+            }
+
             byte[] actualKey = Rfc2898DeriveBytes.Pbkdf2(normalizedInput, salt, iterations, HashAlgorithmName.SHA256, expectedKey.Length);
             bool match = CryptographicOperations.FixedTimeEquals(actualKey, expectedKey);
             needsRehash = match && iterations < DefaultIterations;
@@ -61,5 +68,19 @@ public static class PasswordHasher
         }
 
         return legacyMatch;
+    }
+
+    private static bool TryDecodeBase64(string encoded, out byte[] bytes)
+    {
+        try
+        {
+            bytes = Convert.FromBase64String(encoded);
+            return true;
+        }
+        catch (FormatException)
+        {
+            bytes = [];
+            return false;
+        }
     }
 }

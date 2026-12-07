@@ -512,4 +512,102 @@ public sealed class WorkflowAndRegressionTests
             if (File.Exists(fdbPath)) File.Delete(fdbPath);
         }
     }
+
+    [Fact]
+    [Trait("Requires", "LocalFixture")]
+    public async Task WeighingRepository_PreventsDuplicateCompletion_PreservesProduct12Chars_AndPointLookupsWork()
+    {
+        string fdbPath = Path.Combine(Path.GetTempPath(), $"wm_v25_reg_{Guid.NewGuid():N}.fdb");
+        var settings = new DatabaseSettings { DataSource = "localhost", Port = 3050, DatabasePath = fdbPath };
+        try
+        {
+            await FirebirdSchemaManager.EnsureDatabaseInitializedAsync(settings);
+            var db = new DatabaseSessionFactory(settings);
+            var catalogs = new CatalogRepository(db);
+            var weighing = new WeighingRepository(db);
+
+            await catalogs.SaveClienteAsync(new Cliente { Rut = "76543210", Digito = "K", Nombre = "CLIENTE DOCE" }, 1);
+            await catalogs.SaveProductoAsync(new Producto { Codigo = "530000000912", Descripcion = "SCRAP 12 CARACTERES" }, 1);
+            await catalogs.SaveOrigenAsync(new Origen { Codigo = "OR01", Descripcion = "BODEGA NORTE" }, 1);
+            await catalogs.SaveDestinoAsync(new Destino { Codigo = "DE01", Descripcion = "PLANTA RECICLAJE" }, 1);
+            await catalogs.SaveChoferAsync(new Chofer { Rut = "16428039", Digito = "K", Nombre = "CARLOS VALDIVIA" }, 1);
+            await catalogs.SaveTransportistaAsync(new Transportista { Rut = "17050099", Digito = "7", Nombre = "TRANS PACIFICO" }, 1);
+
+            Assert.Equal("SCRAP 12 CARACTERES", (await catalogs.GetProductoAsync("530000000912"))?.Descripcion);
+            Assert.Equal("BODEGA NORTE", (await catalogs.GetOrigenAsync("OR01"))?.Descripcion);
+            Assert.Equal("PLANTA RECICLAJE", (await catalogs.GetDestinoAsync("DE01"))?.Descripcion);
+            Assert.Equal("CARLOS VALDIVIA", (await catalogs.GetChoferAsync("16428039"))?.Nombre);
+            Assert.Equal("TRANS PACIFICO", (await catalogs.GetTransportistaAsync("17050099"))?.Nombre);
+            Assert.Equal("CLIENTE DOCE", (await catalogs.GetClienteAsync("76543210"))?.Nombre);
+
+            DateTime ahora = DateTime.Now;
+            int folio = await weighing.RegistrarIngresoTransitoAsync(new RegistroTransito
+            {
+                Patente = "ABCD12",
+                Producto = "530000000912",
+                Cliente = "76543210",
+                Origen = "OR01",
+                Destino = "DE01",
+                Chofer = "16428039",
+                Transportista = "17050099",
+                Bruto = 30440,
+                Tara = 0,
+                TipoPesaje = TipoPesaje.Recepcion,
+                FechaIngreso = ahora.Date,
+                HoraIngreso = "08:15",
+                UsuarioIngreso = 1
+            });
+
+            RegistroTransito? transit = await weighing.GetTransitoPorPatenteAsync("abcd12");
+            Assert.NotNull(transit);
+            Assert.Equal(folio, transit.FolioPesaje);
+            Assert.Equal("530000000912", transit.Producto);
+            Assert.Equal("SCRAP 12 CARACTERES", transit.NombreProducto);
+            Assert.Equal("CLIENTE DOCE", transit.NombreCliente);
+            Assert.Equal("OR01", transit.Origen);
+            Assert.Equal("DE01", transit.Destino);
+
+            var cierre = new Pesaje
+            {
+                FolioPesaje = folio,
+                Patente = "ABCD12",
+                Producto = "530000000912",
+                Cliente = "76543210",
+                Origen = "OR01",
+                Destino = "DE01",
+                Chofer = "16428039",
+                Transportista = "17050099",
+                Bruto = 30440,
+                Tara = 14990,
+                Neto = 15450,
+                TipoPesaje = TipoPesaje.Recepcion,
+                FechaIngreso = ahora.Date,
+                HoraIngreso = "08:15",
+                FechaSalida = ahora.Date,
+                HoraSalida = "09:00",
+                UsuarioIngreso = 1,
+                UsuarioSalida = 1
+            };
+
+            int completedFolio = await weighing.CompletarPesajeAsync(cierre);
+            Assert.Equal(folio, completedFolio);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => weighing.CompletarPesajeAsync(cierre));
+
+            List<Pesaje> rows = await weighing.QueryPesajesAsync(patente: "ABCD12", incluirAnulados: true);
+            Pesaje? saved = rows.SingleOrDefault(x => x.FolioPesaje == folio);
+            Assert.NotNull(saved);
+            Assert.Equal("530000000912", saved.Producto);
+            Assert.Equal("SCRAP 12 CARACTERES", saved.NombreProducto);
+            Assert.Equal("CLIENTE DOCE", saved.NombreCliente);
+            Assert.Equal("BODEGA NORTE", saved.NombreOrigen);
+            Assert.Equal("PLANTA RECICLAJE", saved.NombreDestino);
+            Assert.Equal("TRANS PACIFICO", saved.NombreTransportista);
+            Assert.Equal("CARLOS VALDIVIA", saved.NombreChofer);
+        }
+        finally
+        {
+            FirebirdSql.Data.FirebirdClient.FbConnection.ClearAllPools();
+            if (File.Exists(fdbPath)) File.Delete(fdbPath);
+        }
+    }
 }

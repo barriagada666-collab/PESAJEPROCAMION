@@ -20,7 +20,7 @@ public sealed class CatalogRepository
     public async Task<BasculaInfo> GetBasculaAsync(short id = 1, CancellationToken ct = default)
     {
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("SELECT BASCULA, DESCRIP, FLPESAJEMOP, NROINST, RUT, NOMBRE, DIRECCION, FOLIO, USUAING, USUAMOD FROM DBBASCULAS WHERE BASCULA = @ID", conn);
+        await using var cmd = _db.CreateCommand("SELECT BASCULA, DESCRIP, FLPESAJEMOP, NROINST, RUT, NOMBRE, DIRECCION, FOLIO, USUAING, USUAMOD FROM DBBASCULAS WHERE BASCULA = @ID", conn);
         AddParam(cmd, "@ID", id);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         if (!await r.ReadAsync(ct).ConfigureAwait(false))
@@ -309,7 +309,7 @@ public sealed class CatalogRepository
     public async Task<Cliente?> GetClienteAsync(string rut, CancellationToken ct = default)
     {
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("SELECT RUT, DIGITO, NOMBRE, DIRECCION, GIRO, COMUNA, CIUDAD, TELEFONO, FAX, CASILLA, USUAING, USUAMOD FROM DBCLIENTES WHERE TRIM(RUT) = @R", conn);
+        await using var cmd = _db.CreateCommand("SELECT RUT, DIGITO, NOMBRE, DIRECCION, GIRO, COMUNA, CIUDAD, TELEFONO, FAX, CASILLA, USUAING, USUAMOD FROM DBCLIENTES WHERE TRIM(RUT) = @R", conn);
         AddParam(cmd, "@R", rut.Trim());
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await r.ReadAsync(ct).ConfigureAwait(false) ? MapCliente(r) : null;
@@ -349,13 +349,25 @@ public sealed class CatalogRepository
     {
         var list = new List<Producto>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("SELECT PRODUCTO, DESCRIP, USUAING, USUAMOD FROM DBPRODUCTOS ORDER BY DESCRIP, PRODUCTO", conn);
+        await using var cmd = _db.CreateCommand("SELECT PRODUCTO, DESCRIP, USUAING, USUAMOD FROM DBPRODUCTOS ORDER BY DESCRIP, PRODUCTO", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
             list.Add(new Producto { Codigo = GetStr(r, "PRODUCTO"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") });
         }
         return list;
+    }
+
+    public async Task<Producto?> GetProductoAsync(string codigo, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(codigo)) return null;
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand("SELECT FIRST 1 PRODUCTO, DESCRIP, USUAING, USUAMOD FROM DBPRODUCTOS WHERE UPPER(TRIM(PRODUCTO)) = @C", conn);
+        AddParam(cmd, "@C", codigo.Trim().ToUpperInvariant());
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await r.ReadAsync(ct).ConfigureAwait(false)
+            ? new Producto { Codigo = GetStr(r, "PRODUCTO"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") }
+            : null;
     }
 
     public Task SaveProductoAsync(Producto p, short usuarioId, CancellationToken ct = default)
@@ -368,13 +380,25 @@ public sealed class CatalogRepository
     {
         var list = new List<Origen>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("SELECT ORIGEN, DESCRIP, USUAING, USUAMOD FROM DBORIGEN ORDER BY DESCRIP, ORIGEN", conn);
+        await using var cmd = _db.CreateCommand("SELECT ORIGEN, DESCRIP, USUAING, USUAMOD FROM DBORIGEN ORDER BY DESCRIP, ORIGEN", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
             list.Add(new Origen { Codigo = GetStr(r, "ORIGEN"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") });
         }
         return list;
+    }
+
+    public async Task<Origen?> GetOrigenAsync(string codigo, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(codigo)) return null;
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand("SELECT FIRST 1 ORIGEN, DESCRIP, USUAING, USUAMOD FROM DBORIGEN WHERE UPPER(TRIM(ORIGEN)) = @C", conn);
+        AddParam(cmd, "@C", codigo.Trim().ToUpperInvariant());
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await r.ReadAsync(ct).ConfigureAwait(false)
+            ? new Origen { Codigo = GetStr(r, "ORIGEN"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") }
+            : null;
     }
 
     public Task SaveOrigenAsync(Origen o, short usuarioId, CancellationToken ct = default)
@@ -387,13 +411,25 @@ public sealed class CatalogRepository
     {
         var list = new List<Destino>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("SELECT DESTINO, DESCRIP, USUAING, USUAMOD FROM DBDESTINOS ORDER BY DESCRIP, DESTINO", conn);
+        await using var cmd = _db.CreateCommand("SELECT DESTINO, DESCRIP, USUAING, USUAMOD FROM DBDESTINOS ORDER BY DESCRIP, DESTINO", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
             list.Add(new Destino { Codigo = GetStr(r, "DESTINO"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") });
         }
         return list;
+    }
+
+    public async Task<Destino?> GetDestinoAsync(string codigo, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(codigo)) return null;
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand("SELECT FIRST 1 DESTINO, DESCRIP, USUAING, USUAMOD FROM DBDESTINOS WHERE UPPER(TRIM(DESTINO)) = @C", conn);
+        AddParam(cmd, "@C", codigo.Trim().ToUpperInvariant());
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await r.ReadAsync(ct).ConfigureAwait(false)
+            ? new Destino { Codigo = GetStr(r, "DESTINO"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") }
+            : null;
     }
 
     public Task SaveDestinoAsync(Destino d, short usuarioId, CancellationToken ct = default)
@@ -407,13 +443,25 @@ public sealed class CatalogRepository
     {
         var list = new List<Chofer>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("SELECT CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD FROM DBCHOFERES ORDER BY NOMBRE, CHOFER", conn);
+        await using var cmd = _db.CreateCommand("SELECT CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD FROM DBCHOFERES ORDER BY NOMBRE, CHOFER", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
             list.Add(new Chofer { Rut = GetStr(r, "CHOFER"), Digito = GetStr(r, "DIGITO"), Nombre = GetStr(r, "NOMBRE"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") });
         }
         return list;
+    }
+
+    public async Task<Chofer?> GetChoferAsync(string rut, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(rut)) return null;
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand("SELECT FIRST 1 CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD FROM DBCHOFERES WHERE UPPER(TRIM(CHOFER)) = @C", conn);
+        AddParam(cmd, "@C", rut.Trim().ToUpperInvariant());
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await r.ReadAsync(ct).ConfigureAwait(false)
+            ? new Chofer { Rut = GetStr(r, "CHOFER"), Digito = GetStr(r, "DIGITO"), Nombre = GetStr(r, "NOMBRE"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") }
+            : null;
     }
 
     public async Task SaveChoferAsync(Chofer c, short usuarioId, CancellationToken ct = default)
@@ -443,7 +491,7 @@ public sealed class CatalogRepository
     {
         var list = new List<Transportista>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("SELECT TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD FROM DBTRANSP ORDER BY NOMBRE, TRANSP", conn);
+        await using var cmd = _db.CreateCommand("SELECT TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD FROM DBTRANSP ORDER BY NOMBRE, TRANSP", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
@@ -461,6 +509,29 @@ public sealed class CatalogRepository
             });
         }
         return list;
+    }
+
+    public async Task<Transportista?> GetTransportistaAsync(string rut, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(rut)) return null;
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand("SELECT FIRST 1 TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD FROM DBTRANSP WHERE UPPER(TRIM(TRANSP)) = @T", conn);
+        AddParam(cmd, "@T", rut.Trim().ToUpperInvariant());
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await r.ReadAsync(ct).ConfigureAwait(false)
+            ? new Transportista
+            {
+                Rut = GetStr(r, "TRANSP"),
+                Digito = GetStr(r, "DIGITO"),
+                Nombre = GetStr(r, "NOMBRE"),
+                Direccion = GetStr(r, "DIRECCION"),
+                Ciudad = GetStr(r, "CIUDAD"),
+                Telefono = GetStr(r, "TELEFONO"),
+                Fax = GetStr(r, "FAX"),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            }
+            : null;
     }
 
     public async Task SaveTransportistaAsync(Transportista t, short usuarioId, CancellationToken ct = default)

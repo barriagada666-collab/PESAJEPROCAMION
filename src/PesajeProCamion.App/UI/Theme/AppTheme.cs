@@ -44,6 +44,10 @@ public static class AppTheme
     public static readonly Font FontBodyBoldLarge = new("Segoe UI", 9.75f, FontStyle.Bold);
     public static readonly Font FontInput = new("Segoe UI", 9.5f, FontStyle.Regular);
     public static readonly Font FontChartTitle = new("Segoe UI", 10f, FontStyle.Bold);
+    public static readonly Font FontHeaderCompany = new("Segoe UI", 12.5f, FontStyle.Bold);
+    public static readonly Font FontNetoLabel = new("Segoe UI", 11f, FontStyle.Bold);
+    public static readonly Font FontLcdWeight = new("Consolas", 14f, FontStyle.Bold);
+    public static readonly Font FontLcdNeto = new("Consolas", 17.5f, FontStyle.Bold);
     public static readonly Font FontButton = new("Segoe UI", 9f, FontStyle.Bold);
     public static readonly Font FontTitle = new("Segoe UI", 13.5f, FontStyle.Bold);
     public static readonly Font FontMono = new("Consolas", 9.25f, FontStyle.Regular);

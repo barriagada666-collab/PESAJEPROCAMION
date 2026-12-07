@@ -34,7 +34,7 @@ public static class PermissionService
 
         return accion switch
         {
-            AccionAutorizacion.IngresarPesaje => usuario.IngresoPesaje && !esConsulta,
+            AccionAutorizacion.IngresarPesaje => !esConsulta && (usuario.IngresoPesaje || esAdmin),
             AccionAutorizacion.IngresarGestion => usuario.IngresoGestion || esAdmin,
             AccionAutorizacion.AgregarRegistro => !esConsulta && (usuario.PuedeAgregar || esAdmin),
             AccionAutorizacion.ModificarRegistro => !esConsulta && (usuario.PuedeModificar || esAdmin),

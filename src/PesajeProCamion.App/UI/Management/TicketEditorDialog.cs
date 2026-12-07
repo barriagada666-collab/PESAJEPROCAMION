@@ -65,7 +65,9 @@ public sealed class TicketEditorDialog : Form
     private readonly CheckBox _chkAnulado = new();
     private readonly TextBox _txtObs1 = new() { MaxLength = 120 };
     private readonly TextBox _txtObs2 = new() { MaxLength = 120 };
+    private Button? _btnSave;
     private bool _suppressNetoSync;
+    private bool _isSaving;
 
     public TicketEditorDialog(AppServices services, TicketEditorMode mode, Pesaje? source = null)
     {
@@ -164,14 +166,14 @@ public sealed class TicketEditorDialog : Form
         AppTheme.StyleSecondaryButton(btnClose, AppIcon.Cancel, "Cancelar", "Descartar cambios y cerrar", null, _tt);
         btnClose.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
 
-        var btnSave = new Button { Size = new Size(184, 36) };
+        _btnSave = new Button { Size = new Size(184, 36) };
         string saveText = _mode == TicketEditorMode.CreateNew
             ? "Crear Ticket"
             : (_mode == TicketEditorMode.CompleteInProcess ? "Completar y Cerrar" : "Guardar Cambios");
-        AppTheme.StylePrimaryButton(btnSave, AppIcon.Save, saveText, "Validar folio sin conflicto y guardar", _tt);
-        btnSave.Click += async (_, _) => await SaveAsync();
+        AppTheme.StylePrimaryButton(_btnSave, AppIcon.Save, saveText, "Validar folio sin conflicto y guardar", _tt);
+        _btnSave.Click += async (_, _) => await SaveAsync();
 
-        footer.Controls.AddRange([btnClose, btnSave]);
+        footer.Controls.AddRange([btnClose, _btnSave]);
 
         var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(14) };
 
@@ -454,6 +456,10 @@ public sealed class TicketEditorDialog : Form
 
     private async Task SaveAsync()
     {
+        if (_isSaving)
+        {
+            return;
+        }
         AccionAutorizacion req = _mode == TicketEditorMode.CreateNew ? AccionAutorizacion.AgregarRegistro : AccionAutorizacion.ModificarRegistro;
         if (!PermissionService.EstaAutorizado(_services.UsuarioActual, req))
         {
@@ -514,6 +520,8 @@ public sealed class TicketEditorDialog : Form
         _pesaje.Observacion2 = _txtObs2.Text.Trim();
 
         short actorId = _services.UsuarioActual?.Id ?? 0;
+        _isSaving = true;
+        if (_btnSave is not null) _btnSave.Enabled = false;
 
         try
         {
@@ -566,6 +574,11 @@ public sealed class TicketEditorDialog : Form
         {
             AppLogger.Error("TicketEditorDialog.SaveAsync", $"Error guardando ticket {_pesaje.FolioPesaje:D6}", ex);
             MessageBox.Show(this, $"Error guardando ticket:\r\n{ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _isSaving = false;
+            if (_btnSave is not null && !IsDisposed) _btnSave.Enabled = true;
         }
     }
 

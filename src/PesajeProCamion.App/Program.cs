@@ -34,7 +34,7 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         RegisterGlobalExceptionHandlers();
-        AppLogger.Info("Startup", $"Iniciando PesajeProCamion v2.4.0 (TestMode={testMode}, Portable={AppConfigStore.IsPortableMode}).");
+        AppLogger.Info("Startup", $"Iniciando PesajeProCamion v2.5.0 (TestMode={testMode}, Portable={AppConfigStore.IsPortableMode}).");
 
         SplashForm? splash = null;
         if (!noSplash)

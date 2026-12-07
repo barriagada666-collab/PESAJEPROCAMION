@@ -101,6 +101,7 @@ public sealed class StressAndPerformanceTests
                 });
             }
             swW.Stop();
+            _output.WriteLine($"CONCURRENT_40_MS={sw.ElapsedMilliseconds} BATCH_100_MS={swW.ElapsedMilliseconds}");
             Assert.True(swW.ElapsedMilliseconds < 30_000, $"100 ciclos completos tardaron {swW.ElapsedMilliseconds} ms");
         }
         finally

@@ -1,6 +1,8 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 using PesajeProCamion.Data.Configuration;
+using PesajeProCamion.Data.Migration;
 using PesajeProCamion.Domain.Diagnostics;
 using PesajeProCamion.Domain.Entities;
 using PesajeProCamion.Domain.Services;
@@ -366,6 +368,65 @@ public sealed class HardwareAndExportTests
             {
                 Directory.Delete(tmpDir, true);
             }
+        }
+    }
+
+    [Fact]
+    public void Ods9BinaryReader_RejectsInvalidHeaderAndZeroPageSize()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"wm_ods_bad_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string badZeros = Path.Combine(tmpDir, "zeros.gdb");
+            File.WriteAllBytes(badZeros, new byte[4096]);
+            Assert.Throws<InvalidDataException>(() => new Ods9BinaryReader(badZeros));
+
+            string truncated = Path.Combine(tmpDir, "short.gdb");
+            File.WriteAllText(truncated, "not a gdb file");
+            Assert.Throws<InvalidDataException>(() => new Ods9BinaryReader(truncated));
+
+            byte[] badVersion = new byte[4096];
+            badVersion[0] = 0x01;
+            BinaryPrimitives.WriteUInt16LittleEndian(badVersion.AsSpan(16, 2), 4096);
+            BinaryPrimitives.WriteUInt16LittleEndian(badVersion.AsSpan(18, 2), 15);
+            string badOdsPath = Path.Combine(tmpDir, "ods15.gdb");
+            File.WriteAllBytes(badOdsPath, badVersion);
+            Assert.Throws<InvalidDataException>(() => new Ods9BinaryReader(badOdsPath));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void DataExporter_ExportToCsv_NeutralizesFormulaInjection_AndPreservesNegatives()
+    {
+        string csvPath = Path.Combine(Path.GetTempPath(), $"wm_csv_sec_{Guid.NewGuid():N}.csv");
+        try
+        {
+            DataExporter.ExportToCsv(
+                csvPath,
+                ["Patente", "Obs", "Saldo"],
+                [
+                    ["ABCD12", "=CMD|' /C calc'!A0", "-150"],
+                    ["EFGH34", "+1+1", "@SUM(1,1)"],
+                    ["IJKL56", "\t1+1", "-CMD|calc"]
+                ]);
+
+            string content = File.ReadAllText(csvPath, Encoding.UTF8);
+            Assert.Contains("'=CMD|' /C calc'!A0", content);
+            Assert.Contains("'+1+1", content);
+            Assert.Contains("'@SUM(1,1)", content);
+            Assert.Contains("'\t1+1", content);
+            Assert.Contains("'-CMD|calc", content);
+            Assert.Contains("-150", content);
+            Assert.DoesNotContain("'-150", content);
+        }
+        finally
+        {
+            if (File.Exists(csvPath)) File.Delete(csvPath);
         }
     }
 }

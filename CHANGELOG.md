@@ -1,5 +1,25 @@
 # Historial de Cambios (CHANGELOG)
 
+## [2.5.0] - 2026-12-07
+### Auditoría Integral, Optimización SQL y Endurecimiento de Seguridad
+- **Optimización SQL Firebird (19.7x más rápido en concurrencia)**:
+  - Eliminada la envoltura no-sargable `TRIM(...)` sobre claves primarias indexadas en los 6 `LEFT JOIN` de `WeighingRepository` (`QueryPesajesAsync`, `GetTransitoAsync`, `GetTransitoPorPatenteAsync`, `GetTarasCamionesReporteAsync`) y agregado índice descendente `IDX_DBPESAJES_FL_DESC` en `FirebirdSchemaManager` (`CREATE DESCENDING INDEX IDX_DBPESAJES_FL_DESC ON DBPESAJES (FLPESAJE)`).
+  - La prueba de 40 consultas concurrentes sobre 2,734 registros migrados bajó de `17,527 ms` (fallo de umbral `15 s`) a **`891 ms`** en Release (`BATCH_100_MS=1,423 ms`).
+  - Incorporadas consultas puntuales O(1) en `CatalogRepository` (`GetProductoAsync`, `GetOrigenAsync`, `GetDestinoAsync`, `GetTransportistaAsync`, `GetChoferAsync`) y búsqueda SQL filtrada en `GetTransitoPorPatenteAsync`, junto con aplicación consistente de `DatabaseSessionFactory.CreateCommand` (respeto de `CommandTimeout` en lectura y escritura).
+- **Integridad de Datos y Concurrencia Transaccional (`WeighingRepository`)**:
+  - Corregido truncamiento del código `PRODUCTO` de 10 a 12 caracteres (`FitLength(..., 12)`) en creación, ingreso en tránsito y modificación histórica/en tránsito.
+  - Agregada guarda de concurrencia en `CompletarPesajeAsync` para impedir doble cierre de un mismo folio en tránsito (`InvalidOperationException`).
+  - Preservada la nota legada de `Fardos` de Parte 1 (`MergeFardosNote`) en `SplitTicketAsync` cuando el servidor Firebird remoto carece de columna `FARDOS`.
+- **Seguridad y Robustez**:
+  - **CWE-1236 (CSV Formula Injection)**: Neutralización segura (`'`) para celdas CSV que inician con `=`, `+`, `@`, `\t`, `\r` o `-` no numérico en `DataExporter.EscapeCsv`, preservando números negativos (ej. `-150`).
+  - **PBKDF2 Guard (`PasswordHasher`)**: Validación estricta de decodificación Base64 sin excepciones y cota segura de iteraciones `[1 .. 1,000,000]` contra denegación de servicio por hashes alterados.
+  - **Validación binaria ODS (`Ods9BinaryReader`)**: Validación estricta de página raíz (`0x01`), tamaño de página (`1024..16384`), archivo truncado y versión ODS `[8..12]` antes de operar divisiones o migraciones.
+  - **Coherencia RBAC (`PermissionService` + `MainShellForm`)**: Alinear permiso `IngresarPesaje` para administradores y corregir `_gestionTab.Enabled = canGestion` eliminando el bypass para usuarios `Consulta` sin `IngresoGestion`.
+- **Rendimiento UI, Fuentes Compartidas y Prevención de Doble Envío**:
+  - Fuentes estáticas compartidas en `AppTheme` (`FontHeaderCompany`, `FontNetoLabel`, `FontLcdWeight`, `FontLcdNeto`) reduciendo 20 ciclos crear/liberar de interfaz de `12,861 ms` a **`4,857 ms`** (Release) / `6,121 ms` (Debug).
+  - Guardas contra doble clic (`_isSaving`) en `PesajeWorkspaceControl`, `TicketEditorDialog` y `UsuariosForm`; envoltura `AppTheme.SafeLoadAsync` en `GestionPesajesControl`; y cancelación cooperativa `_generateCts` en `ReportsWorkspaceControl`.
+  - Agregadas pruebas automatizadas de regresión y seguridad (44 pruebas en total: unitarias, integración Firebird/UNC, funcionales, UI y estrés).
+
 ## [2.4.0] - 2026-11-27
 ### Optimizado, Endurecido y Corregido
 - **Eliminación de Fugas de Memoria, GDI y Suscripciones WinForms**:

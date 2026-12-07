@@ -63,45 +63,14 @@ public sealed class WeighingRepository
         await using var cmd = _db.CreateCommand("""
             SELECT T.*, COALESCE(P.DESCRIP, T.PRODUCTO) AS NMPRODUCTO, COALESCE(C.NOMBRE, T.CLIENTE) AS NMCLIENTE
             FROM DBTRANSITO T
-            LEFT JOIN DBPRODUCTOS P ON TRIM(P.PRODUCTO) = TRIM(T.PRODUCTO)
-            LEFT JOIN DBCLIENTES C ON TRIM(C.RUT) = TRIM(T.CLIENTE)
+            LEFT JOIN DBPRODUCTOS P ON P.PRODUCTO = TRIM(T.PRODUCTO)
+            LEFT JOIN DBCLIENTES C ON C.RUT = TRIM(T.CLIENTE)
             ORDER BY T.FECHAING DESC, T.HORAING DESC, T.FLPESAJE DESC
             """, conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
-            string obs1 = GetStr(r, "OBSERVA1");
-            int fardos = TryGetInt(r, "FARDOS");
-            if (fardos <= 0) fardos = TicketCustomizationHelper.ExtractFardosFromObservacion(obs1, null);
-            list.Add(new RegistroTransito
-            {
-                FolioPesaje = GetInt(r, "FLPESAJE"),
-                Patente = GetStr(r, "PATENTE"),
-                Acoplado = GetStr(r, "ACOPLADO"),
-                Producto = GetStr(r, "PRODUCTO"),
-                NombreProducto = GetStr(r, "NMPRODUCTO"),
-                Cliente = GetStr(r, "CLIENTE"),
-                NombreCliente = GetStr(r, "NMCLIENTE"),
-                Origen = GetStr(r, "ORIGEN"),
-                Destino = GetStr(r, "DESTINO"),
-                GuiaDespacho = GetStr(r, "GDESPACHO"),
-                NetoInformado = GetInt(r, "NETOINF"),
-                FechaIngreso = GetDate(r, "FECHAING") ?? DateTime.Today,
-                HoraIngreso = GetStr(r, "HORAING"),
-                Bruto = GetInt(r, "BRUTO"),
-                Tara = GetInt(r, "TARA"),
-                TipoMop = GetShort(r, "TMOP"),
-                Largo = GetShort(r, "LARGO"),
-                MaxBruto = GetInt(r, "MAXBRUTO"),
-                Chofer = GetStr(r, "CHOFER"),
-                Observacion1 = obs1,
-                Fardos = fardos,
-                Transportista = GetStr(r, "TRANSP"),
-                TipoPesaje = (TipoPesaje)GetShort(r, "TPESAJE", 1),
-                SavedToServer = GetNullableStr(r, "SAVEDTOSERVER"),
-                UsuarioIngreso = GetShort(r, "USUAING"),
-                Traspaso = GetNullableStr(r, "TRASPASO")
-            });
+            list.Add(MapTransito(r));
         }
         return list;
     }
@@ -113,8 +82,54 @@ public sealed class WeighingRepository
         {
             return null;
         }
-        List<RegistroTransito> all = await GetTransitoAsync(ct).ConfigureAwait(false);
-        return all.FirstOrDefault(t => string.Equals(t.Patente, pat, StringComparison.OrdinalIgnoreCase));
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand("""
+            SELECT FIRST 1 T.*, COALESCE(P.DESCRIP, T.PRODUCTO) AS NMPRODUCTO, COALESCE(C.NOMBRE, T.CLIENTE) AS NMCLIENTE
+            FROM DBTRANSITO T
+            LEFT JOIN DBPRODUCTOS P ON P.PRODUCTO = TRIM(T.PRODUCTO)
+            LEFT JOIN DBCLIENTES C ON C.RUT = TRIM(T.CLIENTE)
+            WHERE UPPER(TRIM(T.PATENTE)) = @PAT
+            ORDER BY T.FECHAING DESC, T.HORAING DESC, T.FLPESAJE DESC
+            """, conn);
+        AddParam(cmd, "@PAT", pat);
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await r.ReadAsync(ct).ConfigureAwait(false) ? MapTransito(r) : null;
+    }
+
+    private static RegistroTransito MapTransito(FbDataReader r)
+    {
+        string obs1 = GetStr(r, "OBSERVA1");
+        int fardos = TryGetInt(r, "FARDOS");
+        if (fardos <= 0) fardos = TicketCustomizationHelper.ExtractFardosFromObservacion(obs1, null);
+        return new RegistroTransito
+        {
+            FolioPesaje = GetInt(r, "FLPESAJE"),
+            Patente = GetStr(r, "PATENTE"),
+            Acoplado = GetStr(r, "ACOPLADO"),
+            Producto = GetStr(r, "PRODUCTO"),
+            NombreProducto = GetStr(r, "NMPRODUCTO"),
+            Cliente = GetStr(r, "CLIENTE"),
+            NombreCliente = GetStr(r, "NMCLIENTE"),
+            Origen = GetStr(r, "ORIGEN"),
+            Destino = GetStr(r, "DESTINO"),
+            GuiaDespacho = GetStr(r, "GDESPACHO"),
+            NetoInformado = GetInt(r, "NETOINF"),
+            FechaIngreso = GetDate(r, "FECHAING") ?? DateTime.Today,
+            HoraIngreso = GetStr(r, "HORAING"),
+            Bruto = GetInt(r, "BRUTO"),
+            Tara = GetInt(r, "TARA"),
+            TipoMop = GetShort(r, "TMOP"),
+            Largo = GetShort(r, "LARGO"),
+            MaxBruto = GetInt(r, "MAXBRUTO"),
+            Chofer = GetStr(r, "CHOFER"),
+            Observacion1 = obs1,
+            Fardos = fardos,
+            Transportista = GetStr(r, "TRANSP"),
+            TipoPesaje = (TipoPesaje)GetShort(r, "TPESAJE", 1),
+            SavedToServer = GetNullableStr(r, "SAVEDTOSERVER"),
+            UsuarioIngreso = GetShort(r, "USUAING"),
+            Traspaso = GetNullableStr(r, "TRASPASO")
+        };
     }
 
     public async Task<int> RegistrarIngresoTransitoAsync(RegistroTransito tr, CancellationToken ct = default)
@@ -149,10 +164,10 @@ public sealed class WeighingRepository
             AddParam(cmd, "@FP", tr.FolioPesaje);
             AddParam(cmd, "@PAT", pat);
             AddParam(cmd, "@ACO", ChileanValidators.NormalizarPatente(tr.Acoplado));
-            AddParam(cmd, "@PR", tr.Producto.Trim());
-            AddParam(cmd, "@CL", tr.Cliente.Trim());
-            AddParam(cmd, "@OR", tr.Origen.Trim());
-            AddParam(cmd, "@DE", tr.Destino.Trim());
+            AddParam(cmd, "@PR", FitLength(tr.Producto, 12));
+            AddParam(cmd, "@CL", FitLength(tr.Cliente, 10));
+            AddParam(cmd, "@OR", FitLength(tr.Origen, 10));
+            AddParam(cmd, "@DE", FitLength(tr.Destino, 10));
             AddParam(cmd, "@GD", tr.GuiaDespacho.Trim());
             AddParam(cmd, "@NI", tr.NetoInformado);
             AddParam(cmd, "@FI", tr.FechaIngreso.Date);
@@ -197,11 +212,20 @@ public sealed class WeighingRepository
             }
             else
             {
-                await using var existsCmd = new FbCommand("SELECT COUNT(*) FROM DBPESAJES WHERE FLPESAJE = @FP", conn, tx);
+                await using var existsCmd = _db.CreateCommand("SELECT COUNT(*) FROM DBPESAJES WHERE FLPESAJE = @FP", conn, tx);
                 AddParam(existsCmd, "@FP", p.FolioPesaje);
                 int exists = Convert.ToInt32(await existsCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+
+                await using var trExistsCmd = _db.CreateCommand("SELECT COUNT(*) FROM DBTRANSITO WHERE FLPESAJE = @FP", conn, tx);
+                AddParam(trExistsCmd, "@FP", p.FolioPesaje);
+                int trExists = Convert.ToInt32(await trExistsCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+
                 if (exists > 0)
                 {
+                    if (trExists == 0)
+                    {
+                        throw new InvalidOperationException($"El folio en tránsito #{p.FolioPesaje} ya fue completado anteriormente.");
+                    }
                     p.FolioPesaje = await AllocateNextPesajeFolioAsync(conn, tx, caps, ct).ConfigureAwait(false);
                 }
             }
@@ -445,12 +469,12 @@ public sealed class WeighingRepository
                 COALESCE(U3.NOMBRE, '') AS NMUSUAMOD,
                 COALESCE(U4.NOMBRE, '') AS NMUSUADEL
             FROM DBPESAJES P
-            LEFT JOIN DBPRODUCTOS PR ON TRIM(PR.PRODUCTO) = TRIM(P.PRODUCTO)
-            LEFT JOIN DBCLIENTES CL ON TRIM(CL.RUT) = TRIM(P.CLIENTE)
-            LEFT JOIN DBORIGEN OR1 ON TRIM(OR1.ORIGEN) = TRIM(P.ORIGEN)
-            LEFT JOIN DBDESTINOS DE ON TRIM(DE.DESTINO) = TRIM(P.DESTINO)
-            LEFT JOIN DBTRANSP TR ON TRIM(TR.TRANSP) = TRIM(P.TRANSP)
-            LEFT JOIN DBCHOFERES CH ON TRIM(CH.CHOFER) = TRIM(P.CHOFER)
+            LEFT JOIN DBPRODUCTOS PR ON PR.PRODUCTO = TRIM(P.PRODUCTO)
+            LEFT JOIN DBCLIENTES CL ON CL.RUT = TRIM(P.CLIENTE)
+            LEFT JOIN DBORIGEN OR1 ON OR1.ORIGEN = TRIM(P.ORIGEN)
+            LEFT JOIN DBDESTINOS DE ON DE.DESTINO = TRIM(P.DESTINO)
+            LEFT JOIN DBTRANSP TR ON TR.TRANSP = TRIM(P.TRANSP)
+            LEFT JOIN DBCHOFERES CH ON CH.CHOFER = TRIM(P.CHOFER)
             LEFT JOIN DBUSUARIOS U1 ON U1.USUARIO = P.USUAING
             LEFT JOIN DBUSUARIOS U2 ON U2.USUARIO = P.USUASAL
             LEFT JOIN DBUSUARIOS U3 ON U3.USUARIO = P.USUAMOD
@@ -668,7 +692,7 @@ public sealed class WeighingRepository
         AddParam(insCmd, "@PAT", ticket.Patente);
         AddParam(insCmd, "@ACO", ticket.Acoplado);
         AddParam(insCmd, "@FM", ticket.FolioPesajeMop);
-        AddParam(insCmd, "@PR", FitLength(ticket.Producto, 10));
+        AddParam(insCmd, "@PR", FitLength(ticket.Producto, 12));
         AddParam(insCmd, "@CL", FitLength(ticket.Cliente, 10));
         AddParam(insCmd, "@OR", FitLength(ticket.Origen, 10));
         AddParam(insCmd, "@DE", FitLength(ticket.Destino, 10));
@@ -724,7 +748,7 @@ public sealed class WeighingRepository
                 : TicketCustomizationHelper.MergeFardosNote(tr.Observacion1, tr.Fardos, caps.ObservacionMaxLength);
             string farSet = caps.HasTransitoFardos ? ", FARDOS = @FAR" : string.Empty;
 
-            await using var cmd = new FbCommand($"""
+            await using FbCommand cmd = _db.CreateCommand($"""
                 UPDATE DBTRANSITO SET
                     PATENTE = @PAT, ACOPLADO = @ACO, PRODUCTO = @PR, CLIENTE = @CL,
                     ORIGEN = @OR, DESTINO = @DE, GDESPACHO = @GD, NETOINF = @NI,
@@ -734,10 +758,10 @@ public sealed class WeighingRepository
                 """, conn, tx);
             AddParam(cmd, "@PAT", pat);
             AddParam(cmd, "@ACO", ChileanValidators.NormalizarPatente(tr.Acoplado));
-            AddParam(cmd, "@PR", tr.Producto.Trim());
-            AddParam(cmd, "@CL", tr.Cliente.Trim());
-            AddParam(cmd, "@OR", tr.Origen.Trim());
-            AddParam(cmd, "@DE", tr.Destino.Trim());
+            AddParam(cmd, "@PR", FitLength(tr.Producto, 12));
+            AddParam(cmd, "@CL", FitLength(tr.Cliente, 10));
+            AddParam(cmd, "@OR", FitLength(tr.Origen, 10));
+            AddParam(cmd, "@DE", FitLength(tr.Destino, 10));
             AddParam(cmd, "@GD", tr.GuiaDespacho.Trim());
             AddParam(cmd, "@NI", tr.NetoInformado);
             AddParam(cmd, "@FI", tr.FechaIngreso.Date);
@@ -801,10 +825,10 @@ public sealed class WeighingRepository
                 """, conn, tx);
             AddParam(cmd, "@PAT", ChileanValidators.NormalizarPatente(p.Patente));
             AddParam(cmd, "@ACO", ChileanValidators.NormalizarPatente(p.Acoplado));
-            AddParam(cmd, "@PR", p.Producto.Trim());
-            AddParam(cmd, "@CL", p.Cliente.Trim());
-            AddParam(cmd, "@OR", p.Origen.Trim());
-            AddParam(cmd, "@DE", p.Destino.Trim());
+            AddParam(cmd, "@PR", FitLength(p.Producto, 12));
+            AddParam(cmd, "@CL", FitLength(p.Cliente, 10));
+            AddParam(cmd, "@OR", FitLength(p.Origen, 10));
+            AddParam(cmd, "@DE", FitLength(p.Destino, 10));
             AddParam(cmd, "@GD", p.GuiaDespacho.Trim());
             AddParam(cmd, "@NI", p.NetoInformado);
             AddParam(cmd, "@FI", p.FechaIngreso.Date);
@@ -965,6 +989,10 @@ public sealed class WeighingRepository
                 obs1Orig = FitLength(tagOrig, caps.ObservacionMaxLength);
                 obs2New = FitLength(tagNew, caps.ObservacionMaxLength);
             }
+            if (!caps.HasPesajesFardos && fardos1 > 0)
+            {
+                obs1Orig = TicketCustomizationHelper.MergeFardosNote(obs1Orig, fardos1, caps.ObservacionMaxLength);
+            }
 
             DateTime now = DateTime.Now;
             string hhmm = now.ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -1093,8 +1121,8 @@ public sealed class WeighingRepository
         var sql = """
             SELECT C.*, COALESCE(T.NOMBRE, C.TRANSP) AS NMTRANSP, COALESCE(CH.NOMBRE, C.CHOFER) AS NMCHOFER
             FROM DBCAMIONES C
-            LEFT JOIN DBTRANSP T ON TRIM(T.TRANSP) = TRIM(C.TRANSP)
-            LEFT JOIN DBCHOFERES CH ON TRIM(CH.CHOFER) = TRIM(C.CHOFER)
+            LEFT JOIN DBTRANSP T ON T.TRANSP = TRIM(C.TRANSP)
+            LEFT JOIN DBCHOFERES CH ON CH.CHOFER = TRIM(C.CHOFER)
             WHERE C.TARA > 0
             """;
         if (soloTarareg)

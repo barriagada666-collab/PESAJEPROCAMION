@@ -187,4 +187,51 @@ public sealed class DomainTests
         Assert.Throws<ArgumentOutOfRangeException>(() => TicketCustomizationHelper.ComputeSplitWeights(20, 10, 10, 10));
         Assert.Throws<ArgumentOutOfRangeException>(() => TicketCustomizationHelper.ComputeSplitWeights(11, 10, 1, 1));
     }
+
+    [Fact]
+    public void PasswordHasher_RejectsMalformedBase64AndExcessiveIterations()
+    {
+        Assert.False(PasswordHasher.VerifyPassword("Secret1!", "PBKDF2$100000$not_valid_base64!!$not_valid_base64!!", out bool needsRehashMalformed));
+        Assert.False(needsRehashMalformed);
+
+        Assert.False(PasswordHasher.VerifyPassword("Secret1!", "PBKDF2$99999999$AAAA$AAAA", out bool needsRehashDos));
+        Assert.False(needsRehashDos);
+
+        Assert.False(PasswordHasher.VerifyPassword("Secret1!", "PBKDF2$0$AAAA$AAAA", out _));
+
+        string validHash = PasswordHasher.HashPassword("ClaveSegura2026");
+        Assert.True(PasswordHasher.VerifyPassword("ClaveSegura2026", validHash, out bool needsRehashValid));
+        Assert.False(needsRehashValid);
+    }
+
+    [Fact]
+    public void PermissionService_EnforcesAdminAndConsultaBoundaries()
+    {
+        var admin = new Usuario
+        {
+            Id = 1,
+            Nombre = "ADMIN",
+            Perfil = PerfilOperacion.Administracion,
+            Activo = true,
+            IngresoPesaje = false,
+            IngresoGestion = false
+        };
+        Assert.True(PermissionService.EstaAutorizado(admin, AccionAutorizacion.IngresarPesaje));
+        Assert.True(PermissionService.EstaAutorizado(admin, AccionAutorizacion.IngresarGestion));
+
+        var consulta = new Usuario
+        {
+            Id = 2,
+            Nombre = "AUDITOR",
+            Perfil = PerfilOperacion.Consulta,
+            Activo = true,
+            IngresoPesaje = true,
+            IngresoGestion = false
+        };
+        Assert.False(PermissionService.EstaAutorizado(consulta, AccionAutorizacion.IngresarPesaje));
+        Assert.False(PermissionService.EstaAutorizado(consulta, AccionAutorizacion.IngresarGestion));
+
+        admin.Activo = false;
+        Assert.False(PermissionService.EstaAutorizado(admin, AccionAutorizacion.IngresarPesaje));
+    }
 }

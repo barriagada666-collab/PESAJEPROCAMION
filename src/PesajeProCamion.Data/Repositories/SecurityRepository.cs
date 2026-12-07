@@ -26,7 +26,7 @@ public sealed class SecurityRepository
         string sql = soloActivos
             ? "SELECT * FROM DBUSUARIOS WHERE ACTIVO = '1' ORDER BY NOMBRE"
             : "SELECT * FROM DBUSUARIOS ORDER BY NOMBRE";
-        await using var cmd = new FbCommand(sql, conn);
+        await using var cmd = _db.CreateCommand(sql, conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
@@ -359,7 +359,7 @@ public sealed class SecurityRepository
         }
         sql += $" ORDER BY {orderBy}";
 
-        await using var cmd = new FbCommand(sql, conn);
+        await using var cmd = _db.CreateCommand(sql, conn);
         AddParam(cmd, "@D", desde.Date);
         AddParam(cmd, "@H", hasta.Date);
         if (sistemaFiltro.HasValue)
@@ -396,7 +396,7 @@ public sealed class SecurityRepository
 
         var list = new List<AuditLogEntry>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("""
+        await using var cmd = _db.CreateCommand("""
             SELECT A.ID_AUDIT, A.FECHA, A.HORA, A.USUARIO, COALESCE(U.NOMBRE, 'USUARIO #' || CAST(A.USUARIO AS VARCHAR(10))) AS NMUSUARIO,
                    A.MODULO, A.ENTIDAD, A.CLAVE, A.ACCION, A.DETALLE
             FROM DBAUDITLOG A

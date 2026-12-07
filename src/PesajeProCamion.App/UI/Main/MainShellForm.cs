@@ -59,7 +59,7 @@ public sealed class MainShellForm : Form
     {
         _menu.Renderer = AppTheme.CreateMenuRenderer();
         _menu.ForeColor = Color.White;
-        _menu.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        _menu.Font = AppTheme.FontBodyBold;
         _menu.Padding = new Padding(8, 5, 8, 5);
 
         var mOps = new ToolStripMenuItem("Operación");
@@ -255,7 +255,7 @@ public sealed class MainShellForm : Form
         bool canPesaje = PermissionService.EstaAutorizado(u, AccionAutorizacion.IngresarPesaje);
         bool canGestion = PermissionService.EstaAutorizado(u, AccionAutorizacion.IngresarGestion);
         _pesajeTab.Enabled = canPesaje;
-        _gestionTab.Enabled = canGestion || u?.Perfil == PerfilOperacion.Consulta;
+        _gestionTab.Enabled = canGestion;
         UpdateStatusBar();
     }
 
