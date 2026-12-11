@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using PesajeProCamion.App.Services;
 using PesajeProCamion.App.UI.Dialogs;
 using PesajeProCamion.App.UI.Main;
@@ -34,7 +36,35 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         RegisterGlobalExceptionHandlers();
-        AppLogger.Info("Startup", $"Iniciando PesajeProCamion v2.5.0 (TestMode={testMode}, Portable={AppConfigStore.IsPortableMode}).");
+        AppLogger.Info("Startup", $"Iniciando PesajeProCamion v2.5.1 (TestMode={testMode}, Portable={AppConfigStore.IsPortableMode}).");
+
+        using var singleUiMutex = !testMode
+            ? new Mutex(true, @"Local\PesajeProCamion_ActiveUiSession", out bool isPrimaryUiInstance)
+            : null;
+        bool hasPrimaryMutex = testMode || singleUiMutex is not null;
+        bool allowSerialOpen = true;
+        if (!testMode && singleUiMutex is not null && !WaitHandleIsPrimary(singleUiMutex))
+        {
+            hasPrimaryMutex = false;
+            DialogResult dupChoice = MessageBox.Show(
+                "Ya existe otra instancia de PesajeProCamion ejecutándose en este equipo (posiblemente ocupando el visor serial COM).\r\n\r\n" +
+                "¿Desea abrir esta segunda ventana SIN bloquear el puerto COM (Modo Consulta / Simulación)?\r\n\r\n" +
+                "• Sí = Abrir sin ocupar puerto COM (recomendado).\r\n" +
+                "• No = Intentar abrir puerto COM normalmente.\r\n" +
+                "• Cancelar = Cerrar esta segunda ventana.",
+                "Instancia Activa — Protección Puerto COM",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Information);
+
+            if (dupChoice == DialogResult.Cancel)
+            {
+                return 0;
+            }
+            if (dupChoice == DialogResult.Yes)
+            {
+                allowSerialOpen = false;
+            }
+        }
 
         SplashForm? splash = null;
         if (!noSplash)
@@ -48,20 +78,54 @@ internal static class Program
         splash?.UpdateProgress(65, $"Verificando conexión Firebird ({settings.DataSource}:{settings.Port})...");
         TryEnsureDefaultDatabase(settings);
 
-        using var services = new AppServices(settings, testMode);
-        splash?.UpdateProgress(100, "Interfaz corporativa lista.");
-        splash?.Close();
-        splash?.Dispose();
+        using var services = new AppServices(settings, testMode) { AllowSerialOpen = allowSerialOpen };
+        void ForceReleaseSerialOnExit(object? _, EventArgs __) => services.Scale.Close();
+        EventHandler appExitHandler = ForceReleaseSerialOnExit;
+        EventHandler procExitHandler = ForceReleaseSerialOnExit;
+        SessionEndingEventHandler sessionEndHandler = (_, _) => services.Scale.Close();
+        Application.ApplicationExit += appExitHandler;
+        AppDomain.CurrentDomain.ProcessExit += procExitHandler;
+        SystemEvents.SessionEnding += sessionEndHandler;
 
-        using var login = new LoginForm(services);
-        if (login.ShowDialog() != DialogResult.OK || services.UsuarioActual is null)
+        try
         {
+            splash?.UpdateProgress(100, "Interfaz corporativa lista.");
+            splash?.Close();
+            splash?.Dispose();
+
+            using var login = new LoginForm(services);
+            if (login.ShowDialog() != DialogResult.OK || services.UsuarioActual is null)
+            {
+                return 0;
+            }
+
+            using var main = new MainShellForm(services, login.SelectedModuleId);
+            Application.Run(main);
             return 0;
         }
+        finally
+        {
+            services.Scale.Close();
+            Application.ApplicationExit -= appExitHandler;
+            AppDomain.CurrentDomain.ProcessExit -= procExitHandler;
+            SystemEvents.SessionEnding -= sessionEndHandler;
+            if (hasPrimaryMutex && singleUiMutex is not null)
+            {
+                try { singleUiMutex.ReleaseMutex(); } catch (ApplicationException) { /* mutex ya liberado */ }
+            }
+        }
+    }
 
-        using var main = new MainShellForm(services, login.SelectedModuleId);
-        Application.Run(main);
-        return 0;
+    private static bool WaitHandleIsPrimary(Mutex mutex)
+    {
+        try
+        {
+            return mutex.WaitOne(0, false);
+        }
+        catch (AbandonedMutexException)
+        {
+            return true;
+        }
     }
 
     private static void RegisterGlobalExceptionHandlers()

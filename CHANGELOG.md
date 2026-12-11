@@ -1,5 +1,18 @@
 # Historial de Cambios (CHANGELOG)
 
+## [2.5.1] - 2026-12-11
+### Corregido (Visor RS-232 COM, PnP Device Manager y Esquema Legacy)
+- **Cooperación PnP Windows `devmgmt.msc` y Ciclo de Vida Seguro del Visor (`ScaleReaderService`, `MainShellForm`, `Program`)**:
+  - Registradas notificaciones PnP `DEV_BROADCAST_DEVICEINTERFACE` (`GUID_DEVINTERFACE_COMPORT`) y `DEV_BROADCAST_HANDLE` (`RegisterDeviceNotification`) vinculadas al manejador activo `SerialStream` en Windows. Al recibir `WM_DEVICECHANGE` (`DBT_DEVICEQUERYREMOVE` / `DBT_DEVICEREMOVEPENDING` / `DBT_DEVICEREMOVECOMPLETE`) desde el Administrador de Dispositivos (`devmgmt.msc`) o desconexión USB-Serial, la aplicación libera y cierra inmediatamente el handle serial devolviendo `TRUE` para evitar bloqueos de `"en uso / already in use / close"`, y reconecta automáticamente al re-habilitar o reconectar el dispositivo (`DBT_DEVICEARRIVAL`).
+  - Reintento automático ante latencia de cierre del driver (`~180 ms`) y respaldo automático en modo 3 hilos (`DtrEnable = false, RtsEnable = false`) cuando el controlador/adaptador RS-232 deniega líneas DTR/RTS.
+  - Manejo explícito de `ErrorReceived`, `IOException`, `UnauthorizedAccessException` y `ObjectDisposedException` en `OnSerialDataReceived` para liberar el puerto sin handles zombis.
+  - Liberación garantizada del puerto COM en `MainShellForm.OnFormClosing`, `Application.ApplicationExit`, `AppDomain.ProcessExit` y `SystemEvents.SessionEnding`, más menú directo **Configuración -> Liberar Puerto COM (devmgmt / Otros)** y acceso por doble clic en la barra de estado.
+  - Protección de segunda instancia en `Program.cs` (permite abrir ventana en Modo Consulta / Simulación sin competir ni bloquear el COM de la sesión activa) y omisión automática de apertura COM para perfiles de **Solo Consulta**.
+- **Diagnóstico Avanzado y UI del Visor (`ComPortDiagnostics`, `VisorSetupForm`)**:
+  - Enumeración de nombres amigables PnP en `HKLM\SYSTEM\CurrentControlSet\Enum`, detección de puertos fantasma marcados como `"en uso"` en `ComDB` de Windows, detección de procesos en conflicto (`WeighMaster.exe`, instancias previas, etc.), botón **Detectar / Diag.**, botón **Liberar COM**, campo visible `Var. Estab. (kg)` (`_numDelta`) y aplicación inmediata al guardar (`SaveAsync` con `AppTheme.SafeLoadAsync` y guarda `_isSaving`).
+- **Compatibilidad `DBBASCULAS` / `DBHWSETUP` en Bases Remotas Legacy (`DatabaseCapabilities`, `CatalogRepository`, `SetupForms`)**:
+  - Detectadas longitudes reales de `DBBASCULAS` (`DESCRIP VARCHAR(25)`, `NOMBRE VARCHAR(30)`, `DIRECCION VARCHAR(30)`, `NROINST`, `RUT`) y tipo `DBHWSETUP.PRINTER` (`SMALLINT` heredado) en `DatabaseCapabilities` / `SaveBasculaAsync` / `SaveHardwareSetupAsync`, eliminando el error `string right truncation` al guardar parámetros de instalación en servidores Firebird ODS 9 / Dialecto 1 (`192.168.2.56`), junto con `MaxLength` dinámico y envoltura `SafeLoadAsync` en `InstalacionForm` y `DinamicoSetupForm`.
+
 ## [2.5.0] - 2026-12-07
 ### Auditoría Integral, Optimización SQL y Endurecimiento de Seguridad
 - **Optimización SQL Firebird (19.7x más rápido en concurrencia)**:

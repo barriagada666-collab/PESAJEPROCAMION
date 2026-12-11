@@ -45,20 +45,21 @@ public sealed class CatalogRepository
     public async Task SaveBasculaAsync(BasculaInfo info, short usuarioId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(info);
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
-            await using var cmd = new FbCommand("""
+            await using FbCommand cmd = _db.CreateCommand("""
                 UPDATE OR INSERT INTO DBBASCULAS (BASCULA, DESCRIP, FLPESAJEMOP, NROINST, RUT, NOMBRE, DIRECCION, FOLIO, USUAING, USUAMOD)
                 VALUES (@B, @D, @FM, @NI, @RUT, @NOM, @DIR, @FOL, @UI, @UM)
                 MATCHING (BASCULA)
                 """, conn, tx);
             AddParam(cmd, "@B", info.Bascula);
-            AddParam(cmd, "@D", info.Descripcion);
+            AddParam(cmd, "@D", FitLength(info.Descripcion, caps.BasculaDescripMaxLength));
             AddParam(cmd, "@FM", info.FolioPesajeMop);
-            AddParam(cmd, "@NI", info.NroInstalacion);
-            AddParam(cmd, "@RUT", info.Rut);
-            AddParam(cmd, "@NOM", info.NombreEmpresa);
-            AddParam(cmd, "@DIR", info.Direccion);
+            AddParam(cmd, "@NI", FitLength(info.NroInstalacion, caps.BasculaNroInstMaxLength));
+            AddParam(cmd, "@RUT", FitLength(info.Rut, caps.BasculaRutMaxLength));
+            AddParam(cmd, "@NOM", FitLength(info.NombreEmpresa, caps.BasculaNombreMaxLength));
+            AddParam(cmd, "@DIR", FitLength(info.Direccion, caps.BasculaDireccionMaxLength));
             AddParam(cmd, "@FOL", info.Folio);
             AddParam(cmd, "@UI", info.UsuarioIngreso > 0 ? info.UsuarioIngreso : usuarioId);
             AddParam(cmd, "@UM", usuarioId);
@@ -149,7 +150,7 @@ public sealed class CatalogRepository
                       OFFSET1 = @O1, OFFSET2 = @O2, OFFSET3 = @O3, OFFSET4 = @O4, OFFSET5 = @O5, OFFSET6 = @O6, OFFSET7 = @O7,
                       CALIB1 = @C1, CALIB2 = @C2, CALIB3 = @C3, CALIB4 = @C4, CALIB5 = @C5, CALIB6 = @C6, CALIB7 = @C7
                   """;
-            await using var cmd = new FbCommand(sql, conn, tx);
+            await using FbCommand cmd = _db.CreateCommand(sql, conn, tx);
             AddParam(cmd, "@FI", cfg.FechaInstalacion ?? DateTime.Today);
             AddParam(cmd, "@NPT", cfg.PorcentajeTara);
             AddParam(cmd, "@NRC", cfg.NroCopiasTicket);
@@ -274,20 +275,24 @@ public sealed class CatalogRepository
     public async Task SaveHardwareSetupAsync(HardwareSetup hw, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(hw);
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
-            await using var cmd = new FbCommand("""
+            await using FbCommand cmd = _db.CreateCommand("""
                 UPDATE OR INSERT INTO DBHWSETUP (DEVICE, COMNUMBER, BAUDRATE, PARITY, DATABITS, STOPBITS, PRINTER)
                 VALUES (@D, @C, @B, @P, @DB, @SB, @PR)
                 MATCHING (DEVICE)
                 """, conn, tx);
-            AddParam(cmd, "@D", hw.Device);
+            AddParam(cmd, "@D", FitLength(hw.Device, caps.HwDeviceMaxLength));
             AddParam(cmd, "@C", hw.ComNumber);
             AddParam(cmd, "@B", hw.BaudRateIndex);
             AddParam(cmd, "@P", hw.ParityIndex);
             AddParam(cmd, "@DB", hw.DataBitsIndex);
             AddParam(cmd, "@SB", hw.StopBitsIndex);
-            AddParam(cmd, "@PR", hw.Printer);
+            object? printerParam = caps.HwPrinterIsInteger
+                ? (short.TryParse(hw.Printer, out short prIdx) ? prIdx : null)
+                : (string.IsNullOrWhiteSpace(hw.Printer) ? null : FitLength(hw.Printer, 80));
+            AddParam(cmd, "@PR", printerParam);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }

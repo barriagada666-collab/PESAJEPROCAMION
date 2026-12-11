@@ -9,6 +9,7 @@ using PesajeProCamion.App.UI.Weighing;
 using PesajeProCamion.Domain.Diagnostics;
 using PesajeProCamion.Domain.Entities;
 using PesajeProCamion.Domain.Security;
+using PesajeProCamion.Hardware.Scale;
 
 namespace PesajeProCamion.App.UI.Main;
 
@@ -52,7 +53,47 @@ public sealed class MainShellForm : Form
         BuildStatusBar();
         ApplyRolePermissions();
 
+        _services.Scale.ReadingReceived += OnScaleStatusReceived;
         Load += async (_, _) => await AppTheme.SafeLoadAsync(this, "Inicio", InitializeShellAsync);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        _services.Scale.AttachWindowHandle(Handle);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        _services.Scale.DetachWindowHandle();
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (_services.Scale.HandleWindowMessage(m.Msg, m.WParam, m.LParam, out IntPtr result))
+        {
+            m.Result = result;
+            if (!IsDisposed && IsHandleCreated)
+            {
+                BeginInvoke(UpdateStatusBar);
+            }
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private void OnScaleStatusReceived(object? sender, ScaleReadingEventArgs e)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+        if (!e.CommError && string.Equals(_lblCom.Text, _services.Scale.StatusDescription, StringComparison.Ordinal))
+        {
+            return;
+        }
+        BeginInvoke(UpdateStatusBar);
     }
 
     private void BuildMenu()
@@ -99,6 +140,7 @@ public sealed class MainShellForm : Form
 
         var mCfg = new ToolStripMenuItem("Configuración");
         mCfg.DropDownItems.Add(MakeMenuItem("Visor Serial / Báscula", AppIcon.SerialPort, () => OpenAdminDialog(() => new VisorSetupForm(_services), AccionAutorizacion.ConfigurarVisorBascula)));
+        mCfg.DropDownItems.Add(MakeMenuItem("Liberar Puerto COM (devmgmt / Otros)", AppIcon.Cancel, () => { _services.Scale.ReleasePortForExternalTool(); UpdateStatusBar(); }));
         mCfg.DropDownItems.Add(MakeMenuItem("Pesaje Dinámico MOP", AppIcon.Settings, () => OpenAdminDialog(() => new DinamicoSetupForm(_services), AccionAutorizacion.ConfigurarPesajeDinamico)));
         mCfg.DropDownItems.Add(MakeMenuItem("Parámetros de Instalación", AppIcon.Settings, () => OpenAdminDialog(() => new InstalacionForm(_services), AccionAutorizacion.ConfigurarInstalacion)));
         mCfg.DropDownItems.Add(new ToolStripSeparator());
@@ -191,6 +233,9 @@ public sealed class MainShellForm : Form
         _lblCom.Spring = true;
         _lblCom.TextAlign = ContentAlignment.MiddleRight;
         _lblCom.ForeColor = AppTheme.LcdDigitOn;
+        _lblCom.DoubleClickEnabled = true;
+        _lblCom.ToolTipText = "Doble clic para configurar o liberar el visor RS-232";
+        _lblCom.DoubleClick += (_, _) => OpenAdminDialog(() => new VisorSetupForm(_services), AccionAutorizacion.ConfigurarVisorBascula);
         _status.Items.AddRange([_lblConn, new ToolStripSeparator(), _lblUser, new ToolStripSeparator(), _lblProfile, _lblCom]);
         Controls.Add(_status);
     }
@@ -227,6 +272,7 @@ public sealed class MainShellForm : Form
         if (dlg.ShowDialog(this) == DialogResult.OK)
         {
             await _services.RefreshMetadataSafeAsync();
+            _services.Scale.UpdateConfig(_services.ConfigActual);
             await _pesajeTab.RefreshTransitoAsync();
             await _gestionTab.RefreshAsync();
             UpdateStatusBar();
@@ -318,6 +364,9 @@ public sealed class MainShellForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        _services.Scale.ReadingReceived -= OnScaleStatusReceived;
+        _services.Scale.DetachWindowHandle();
+        _services.Scale.Close();
         base.OnFormClosing(e);
         if (_services.UsuarioActual is not null)
         {
