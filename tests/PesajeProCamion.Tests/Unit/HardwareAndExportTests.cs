@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 using PesajeProCamion.Data.Configuration;
 using PesajeProCamion.Data.Migration;
@@ -427,6 +428,66 @@ public sealed class HardwareAndExportTests
         finally
         {
             if (File.Exists(csvPath)) File.Delete(csvPath);
+        }
+    }
+
+    [Fact]
+    public void ComPortDiagnostics_And_ScaleReaderService_OpenCloseReleaseAndPnpWorkCleanly()
+    {
+        Assert.Equal(18, ComPortDiagnostics.TryParsePortNumber("COM18 — USB-SERIAL CH340 [Disponible]"));
+        Assert.Equal("COM18", ComPortDiagnostics.FormatPortName(18));
+        Assert.Null(ComPortDiagnostics.TryParsePortNumber("SIN PUERTO"));
+
+        ComPortReport report = ComPortDiagnostics.InspectAllPorts(probeOpen: false);
+        Assert.NotNull(report.SummaryText);
+
+        using var scale = new ScaleReaderService();
+        var cfg = new ConfiguracionSistema();
+
+        // Unplugged/missing port fails cleanly with diagnostic
+        if (!ScaleReaderService.GetAvailablePorts().Contains("COM250", StringComparer.OrdinalIgnoreCase) &&
+            ScaleReaderService.GetAvailablePorts().Length > 0)
+        {
+            Assert.False(scale.TryOpenSerial(new HardwareSetup { Device = "BASCULA", ComNumber = 250 }, cfg, out string? missingErr));
+            Assert.False(string.IsNullOrWhiteSpace(missingErr));
+            Assert.False(scale.IsSerialOpen);
+        }
+
+        if (ScaleReaderService.GetAvailablePorts().Contains("COM1", StringComparer.OrdinalIgnoreCase))
+        {
+            var hw1 = new HardwareSetup { Device = "BASCULA", ComNumber = 1, BaudRateIndex = 0, DataBitsIndex = 1, ParityIndex = 0 };
+            if (scale.TryOpenSerial(hw1, cfg, out _))
+            {
+                Assert.True(scale.IsSerialOpen);
+                Assert.Equal("COM1", scale.ActivePortName);
+
+                // Liberar manualmente para Windows / devmgmt y reabrir rápido sin 'Access denied'
+                scale.ReleasePortForExternalTool();
+                Assert.False(scale.IsSerialOpen);
+                Assert.Null(scale.ActivePortName);
+                Assert.True(scale.TryOpenSerial(hw1, cfg, out string? reopenErr), reopenErr);
+                Assert.True(scale.IsSerialOpen);
+
+                // Simular WM_DEVICECHANGE (DBT_DEVICEQUERYREMOVE = 0x8001) con DEV_BROADCAST_PORT("COM1")
+                byte[] nameBytes = Encoding.Unicode.GetBytes("COM1\0");
+                int sz = 12 + nameBytes.Length;
+                IntPtr ptr = Marshal.AllocHGlobal(sz);
+                try
+                {
+                    Marshal.WriteInt32(ptr, 0, sz);
+                    Marshal.WriteInt32(ptr, 4, 3); // DBT_DEVTYP_PORT
+                    Marshal.WriteInt32(ptr, 8, 0);
+                    Marshal.Copy(nameBytes, 0, IntPtr.Add(ptr, 12), nameBytes.Length);
+                    bool handled = scale.HandleWindowMessage(0x0219, (IntPtr)0x8001, ptr, out IntPtr res);
+                    Assert.True(handled);
+                    Assert.Equal((IntPtr)1, res);
+                    Assert.False(scale.IsSerialOpen);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
         }
     }
 }

@@ -14,6 +14,11 @@ namespace PesajeProCamion.App.UI.Dialogs;
 /// <summary>Configuración del Visor Serial RS-232 (ortografía corregida + tester en vivo + modo simulación).</summary>
 public sealed class VisorSetupForm : Form
 {
+    private sealed record ComPortOption(int PortNumber, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     private readonly AppServices _services;
     private readonly DigitalWeightDisplay _previewLcd = new();
     private readonly ComboBox _cmbCom = new();
@@ -27,13 +32,14 @@ public sealed class VisorSetupForm : Form
     private readonly NumericUpDown _numDelta = new();
     private readonly TextBox _txtRaw = new();
     private readonly TextBox _txtParsed = new();
+    private bool _isSaving;
 
     public VisorSetupForm(AppServices services)
     {
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
         Text = "Configuración de Visor de Peso RS-232";
-        AppTheme.ConfigureResponsiveDialog(this, 710, 520, 660, 480, resizable: true);
+        AppTheme.ConfigureResponsiveDialog(this, 780, 595, 740, 545, resizable: true);
         BuildUi();
         Load += async (_, _) => await AppTheme.SafeLoadAsync(this, "Visor RS-232", LoadCurrentAsync);
         FormClosing += (_, _) => _services.Scale.ReadingReceived -= OnReading;
@@ -76,25 +82,25 @@ public sealed class VisorSetupForm : Form
         btnClose.Click += (_, _) => Close();
         var btnSave = new Button { Size = new Size(184, 36) };
         AppTheme.StylePrimaryButton(btnSave, AppIcon.Save, "Guardar y Aplicar", "Guardar y aplicar configuración de visor");
-        btnSave.Click += async (_, _) => await SaveAsync();
+        btnSave.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Guardar Visor RS-232", SaveAsync);
         footerBar.Controls.AddRange([btnClose, btnSave]);
 
         var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
 
         _previewLcd.Location = new Point(18, 12);
-        _previewLcd.Size = new Size(344, 82);
+        _previewLcd.Size = new Size(368, 82);
         body.Controls.Add(_previewLcd);
 
-        _txtParsed.Location = new Point(376, 12);
-        _txtParsed.Width = 312;
+        _txtParsed.Location = new Point(400, 12);
+        _txtParsed.Width = 348;
         _txtParsed.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _txtParsed.BackColor = AppTheme.LcdBackground;
         _txtParsed.ForeColor = AppTheme.LcdDigitOn;
         _txtParsed.Font = new Font("Consolas", 11f, FontStyle.Bold);
         _txtParsed.ReadOnly = true;
 
-        _txtRaw.Location = new Point(376, 44);
-        _txtRaw.Size = new Size(312, 182);
+        _txtRaw.Location = new Point(400, 44);
+        _txtRaw.Size = new Size(348, 182);
         _txtRaw.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _txtRaw.Multiline = true;
         _txtRaw.ScrollBars = ScrollBars.Vertical;
@@ -104,17 +110,9 @@ public sealed class VisorSetupForm : Form
         _txtRaw.ReadOnly = true;
         body.Controls.AddRange([_txtParsed, _txtRaw]);
 
-        var grpSerial = new GroupBox { Text = "Configuración Puerto Serial", Location = new Point(18, 106), Size = new Size(344, 294), Font = AppTheme.FontBodyBold, ForeColor = AppTheme.NavyDark };
+        var grpSerial = new GroupBox { Text = "Configuración Puerto Serial", Location = new Point(18, 106), Size = new Size(368, 356), Font = AppTheme.FontBodyBold, ForeColor = AppTheme.NavyDark };
         _cmbCom.DropDownStyle = ComboBoxStyle.DropDownList;
-        var ports = new List<string>(Enumerable.Range(1, 16).Select(i => $"COM{i}"));
-        foreach (string detected in ScaleReaderService.GetAvailablePorts())
-        {
-            if (!ports.Contains(detected, StringComparer.OrdinalIgnoreCase))
-            {
-                ports.Add(detected);
-            }
-        }
-        _cmbCom.Items.AddRange([.. ports]);
+        PopulateComPorts(1);
         _cmbBaud.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbBaud.Items.AddRange(["9600", "4800", "2400", "1200", "19200", "38400", "115200"]);
         _cmbDataBits.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -126,26 +124,28 @@ public sealed class VisorSetupForm : Form
         AddPair(grpSerial, "Velocidad", _cmbBaud, 60);
         AddPair(grpSerial, "Largo Bits", _cmbDataBits, 92);
         AddPair(grpSerial, "Paridad", _cmbParity, 124);
-        _cmbCom.SelectedIndex = 0; _cmbBaud.SelectedIndex = 0; _cmbDataBits.SelectedIndex = 1; _cmbParity.SelectedIndex = 0;
+        _cmbBaud.SelectedIndex = 0; _cmbDataBits.SelectedIndex = 1; _cmbParity.SelectedIndex = 0;
 
-        var btnFlow = new FlowLayoutPanel { Location = new Point(10, 158), Size = new Size(324, 124) };
-        var btnOpen = new Button { Size = new Size(102, 34) };
+        var btnFlow = new FlowLayoutPanel { Location = new Point(10, 158), Size = new Size(348, 186) };
+        var btnOpen = new Button { Size = new Size(104, 34) };
         AppTheme.StylePrimaryButton(btnOpen, AppIcon.SerialPort, "Abrir", "Abrir puerto serial físico del visor");
         btnOpen.Click += async (_, _) => await TestOpenSerialAsync();
 
-        var btnCloseCom = new Button { Size = new Size(102, 34) };
-        AppTheme.StyleSecondaryButton(btnCloseCom, AppIcon.Cancel, "Cerrar COM", "Cerrar puerto serial activo", AppTheme.AccentDanger);
+        var btnCloseCom = new Button { Size = new Size(142, 34) };
+        AppTheme.StyleSecondaryButton(btnCloseCom, AppIcon.Cancel, "Liberar COM", "Cerrar handle COM para Administrador de Dispositivos (devmgmt) u otra app", AppTheme.AccentDanger);
         btnCloseCom.Click += (_, _) =>
         {
-            _services.Scale.Close();
-            _txtRaw.AppendText("[COM] Puerto serial cerrado." + Environment.NewLine);
+            _services.Scale.ReleasePortForExternalTool();
+            _previewLcd.UpdateReading(_services.Scale.CurrentWeightKg, false, _services.Scale.CurrentWeightKg == 0, false, false, false, false);
+            _txtParsed.Text = "Estado: Puerto COM liberado (devmgmt listo)";
+            _txtRaw.AppendText("[COM] Handle serial cerrado y liberado limpiamente para Windows / devmgmt.msc." + Environment.NewLine);
         };
 
-        var btnSim = new Button { Size = new Size(106, 34) };
+        var btnSim = new Button { Size = new Size(112, 34) };
         AppTheme.StyleSecondaryButton(btnSim, AppIcon.Refresh, "Simular", "Emitir lectura simulada al visor", AppTheme.AccentEmerald);
         btnSim.Click += (_, _) => _services.Scale.EmitSimulatedWeight(18450, true);
 
-        var btnTestFrame = new Button { Size = new Size(166, 34) };
+        var btnTestFrame = new Button { Size = new Size(172, 34) };
         AppTheme.StyleSecondaryButton(btnTestFrame, AppIcon.Scale, "Probar Trama STX", "Inyectar trama ASCII de prueba según configuración STX/Pos/Len", AppTheme.NavyPrimary);
         btnTestFrame.Click += (_, _) =>
         {
@@ -154,29 +154,111 @@ public sealed class VisorSetupForm : Form
             _services.Scale.FeedRawAsciiTestFrame(sample);
         };
 
-        var btnDefaults = new Button { Size = new Size(134, 34) };
+        var btnDiag = new Button { Size = new Size(166, 34) };
+        AppTheme.StyleSecondaryButton(btnDiag, AppIcon.Search, "Detectar / Diag.", "Detectar puertos COM reales en Windows, ComDB y procesos ocupando puertos", AppTheme.NavyPrimary);
+        btnDiag.Click += (_, _) => RunDiagnostics();
+
+        var btnDefaults = new Button { Size = new Size(142, 34) };
         AppTheme.StyleSecondaryButton(btnDefaults, AppIcon.Settings, "Por Defecto", "Restaurar valores por defecto");
         btnDefaults.Click += (_, _) =>
         {
-            _cmbCom.SelectedIndex = 0; _cmbBaud.SelectedIndex = 0; _cmbDataBits.SelectedIndex = 1; _cmbParity.SelectedIndex = 0;
+            SelectComNumber(1);
+            _cmbBaud.SelectedIndex = 0; _cmbDataBits.SelectedIndex = 1; _cmbParity.SelectedIndex = 0;
             _numStx.Value = 2; _numLen.Value = 5; _numPos.Value = 3; _numLimit.Value = 1; _numDelta.Value = 10;
         };
-        btnFlow.Controls.AddRange([btnOpen, btnCloseCom, btnSim, btnTestFrame, btnDefaults]);
+        btnFlow.Controls.AddRange([btnOpen, btnCloseCom, btnSim, btnTestFrame, btnDiag, btnDefaults]);
         grpSerial.Controls.Add(btnFlow);
         body.Controls.Add(grpSerial);
 
-        var grpDatos = new GroupBox { Text = "Trama de Datos (0 = línea CR/LF sin STX)", Location = new Point(376, 234), Size = new Size(312, 166), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = AppTheme.FontBodyBold, ForeColor = AppTheme.NavyDark };
+        var grpDatos = new GroupBox { Text = "Trama de Datos (0 = línea CR/LF sin STX)", Location = new Point(400, 234), Size = new Size(348, 228), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = AppTheme.FontBodyBold, ForeColor = AppTheme.NavyDark };
         AddPairNum(grpDatos, "STX (ASCII)", _numStx, 0, 255, 28);
-        AddPairNum(grpDatos, "Posición Dato", _numPos, 1, 50, 58);
-        AddPairNum(grpDatos, "Largo Dato", _numLen, 1, 15, 88);
-        AddPairNum(grpDatos, "Muestras Estab.", _numLimit, 1, 50, 118);
-        _numStx.Value = 2; _numPos.Value = 3; _numLen.Value = 5; _numLimit.Value = 1;
+        AddPairNum(grpDatos, "Posición Dato", _numPos, 1, 50, 62);
+        AddPairNum(grpDatos, "Largo Dato", _numLen, 1, 15, 96);
+        AddPairNum(grpDatos, "Muestras Estab.", _numLimit, 1, 50, 130);
+        AddPairNum(grpDatos, "Var. Estab. (kg)", _numDelta, 0, 1000, 164);
+        _numStx.Value = 2; _numPos.Value = 3; _numLen.Value = 5; _numLimit.Value = 1; _numDelta.Value = 10;
         body.Controls.Add(grpDatos);
 
         Controls.AddRange([body, footerBar, header]);
         _previewLcd.UpdateReading(_services.Scale.CurrentWeightKg, true, _services.Scale.CurrentWeightKg == 0, false, false, false, _services.Scale.IsSimulationActive);
-        _txtParsed.Text = $"Peso actual: {_services.Scale.CurrentWeightKg:N0} kg";
+        _txtParsed.Text = $"Estado: {_services.Scale.StatusDescription}";
         _services.Scale.ReadingReceived += OnReading;
+    }
+
+    private void PopulateComPorts(int targetComNumber, bool probeOpen = false)
+    {
+        ComPortReport report = ComPortDiagnostics.InspectAllPorts(_services.Scale.ActivePortName, probeOpen);
+        var presentByNum = report.PresentPorts.ToDictionary(p => p.PortNumber);
+        int maxNum = Math.Max(16, Math.Max(targetComNumber, report.PresentPorts.Count > 0 ? report.PresentPorts.Max(p => p.PortNumber) : 16));
+
+        _cmbCom.BeginUpdate();
+        try
+        {
+            _cmbCom.Items.Clear();
+            // Presentes primero en orden numérico
+            foreach (ComPortEntry e in report.PresentPorts.OrderBy(p => p.PortNumber))
+            {
+                string tag = e.Availability switch
+                {
+                    ComPortAvailability.OwnedByCurrentApp => "Abierto aquí",
+                    ComPortAvailability.Available => "Disponible",
+                    ComPortAvailability.InUseByOtherProcess => "EN USO",
+                    _ => "Detectado"
+                };
+                string desc = string.IsNullOrWhiteSpace(e.FriendlyName) || e.FriendlyName.Equals(e.PortName, StringComparison.OrdinalIgnoreCase)
+                    ? e.PortName
+                    : e.FriendlyName;
+                _cmbCom.Items.Add(new ComPortOption(e.PortNumber, $"{e.PortName} — {desc} [{tag}]"));
+            }
+
+            // Puertos estándar restantes
+            for (int n = 1; n <= maxNum; n++)
+            {
+                if (!presentByNum.ContainsKey(n))
+                {
+                    string ghost = report.PhantomComDbNumbers.Contains(n) ? " (ComDB en uso sin hardware)" : " (No detectado)";
+                    _cmbCom.Items.Add(new ComPortOption(n, $"COM{n}{ghost}"));
+                }
+            }
+            SelectComNumber(targetComNumber);
+        }
+        finally
+        {
+            _cmbCom.EndUpdate();
+        }
+    }
+
+    private void SelectComNumber(int comNumber)
+    {
+        for (int i = 0; i < _cmbCom.Items.Count; i++)
+        {
+            if (_cmbCom.Items[i] is ComPortOption opt && opt.PortNumber == comNumber)
+            {
+                _cmbCom.SelectedIndex = i;
+                return;
+            }
+        }
+        if (_cmbCom.Items.Count > 0)
+        {
+            _cmbCom.SelectedIndex = 0;
+        }
+    }
+
+    private short GetSelectedComNumber()
+    {
+        if (_cmbCom.SelectedItem is ComPortOption opt)
+        {
+            return (short)Math.Clamp(opt.PortNumber, 1, 256);
+        }
+        return (short)(ComPortDiagnostics.TryParsePortNumber(_cmbCom.Text) ?? 1);
+    }
+
+    private void RunDiagnostics()
+    {
+        short selected = GetSelectedComNumber();
+        ComPortReport report = ComPortDiagnostics.InspectAllPorts(_services.Scale.ActivePortName, probeOpen: true);
+        PopulateComPorts(selected, probeOpen: false);
+        _txtRaw.AppendText("=== DIAGNÓSTICO DE PUERTOS COM ===" + Environment.NewLine + report.SummaryText + Environment.NewLine);
     }
 
     private ConfiguracionSistema BuildTempConfig()
@@ -192,9 +274,9 @@ public sealed class VisorSetupForm : Form
 
     private static void AddPair(GroupBox grp, string label, ComboBox cmb, int y)
     {
-        grp.Controls.Add(new Label { Text = label, Location = new Point(14, y + 3), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Regular) });
-        cmb.Location = new Point(135, y);
-        cmb.Width = 185;
+        grp.Controls.Add(new Label { Text = label, Location = new Point(12, y + 3), AutoSize = true, Font = AppTheme.FontBody });
+        cmb.Location = new Point(118, y);
+        cmb.Width = 236;
         grp.Controls.Add(cmb);
     }
 
@@ -226,7 +308,7 @@ public sealed class VisorSetupForm : Form
     {
         HardwareSetup hw = await _services.Catalogs.GetHardwareSetupAsync("BASCULA");
         ConfiguracionSistema cfg = await _services.Catalogs.GetConfigAsync();
-        _cmbCom.SelectedIndex = Math.Clamp(hw.ComNumber - 1, 0, _cmbCom.Items.Count - 1);
+        PopulateComPorts(hw.ComNumber, probeOpen: false);
         _cmbBaud.SelectedIndex = Math.Clamp(hw.BaudRateIndex, 0, _cmbBaud.Items.Count - 1);
         _cmbDataBits.SelectedIndex = Math.Clamp(hw.DataBitsIndex, 0, _cmbDataBits.Items.Count - 1);
         _cmbParity.SelectedIndex = Math.Clamp(hw.ParityIndex, 0, _cmbParity.Items.Count - 1);
@@ -242,45 +324,87 @@ public sealed class VisorSetupForm : Form
         var hw = new HardwareSetup
         {
             Device = "BASCULA",
-            ComNumber = (short)(_cmbCom.SelectedIndex + 1),
+            ComNumber = GetSelectedComNumber(),
             BaudRateIndex = _cmbBaud.SelectedIndex,
             DataBitsIndex = _cmbDataBits.SelectedIndex,
             ParityIndex = _cmbParity.SelectedIndex
         };
-        if (!_services.Scale.TryOpenSerial(hw, _services.ConfigActual, out string? err))
+        ConfiguracionSistema cfg = BuildTempConfig();
+        if (_services.Scale.TryOpenSerial(hw, cfg, out string? err))
         {
-            MessageBox.Show(this, $"No se pudo abrir COM{hw.ComNumber}: {err}\r\nPuede operar en Modo Simulación.", "Puerto Serial", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _txtParsed.Text = $"Conectado: {_services.Scale.StatusDescription}";
+            _txtRaw.AppendText($"[COM] Abierto COM{hw.ComNumber} correctamente ({hw.BaudRateReal} bps)." + Environment.NewLine);
+            PopulateComPorts(hw.ComNumber, probeOpen: false);
+        }
+        else
+        {
+            string diag = _services.Scale.LastOpenDiagnostic ?? err ?? "Error desconocido";
+            _txtRaw.AppendText($"[ERROR COM{hw.ComNumber}] {diag}" + Environment.NewLine);
+            MessageBox.Show(
+                this,
+                $"No se pudo abrir COM{hw.ComNumber}:\r\n{err}\r\n\r\nDiagnóstico:\r\n{diag}\r\n\r\nSi el Administrador de Dispositivos (devmgmt) indica 'en uso', cierre la aplicación/instancia que retiene el puerto o seleccione otro puerto disponible.",
+                "Puerto Serial",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
         }
         return Task.CompletedTask;
     }
 
     private async Task SaveAsync()
     {
+        if (_isSaving)
+        {
+            return;
+        }
         if (!PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.ConfigurarVisorBascula))
         {
             MessageBox.Show(this, "No está autorizado para modificar la configuración del visor serial.", "Permisos", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        var hw = new HardwareSetup
+        _isSaving = true;
+        try
         {
-            Device = "BASCULA",
-            ComNumber = (short)(_cmbCom.SelectedIndex + 1),
-            BaudRateIndex = _cmbBaud.SelectedIndex,
-            DataBitsIndex = _cmbDataBits.SelectedIndex,
-            ParityIndex = _cmbParity.SelectedIndex
-        };
-        await _services.Catalogs.SaveHardwareSetupAsync(hw);
+            var hw = new HardwareSetup
+            {
+                Device = "BASCULA",
+                ComNumber = GetSelectedComNumber(),
+                BaudRateIndex = _cmbBaud.SelectedIndex,
+                DataBitsIndex = _cmbDataBits.SelectedIndex,
+                ParityIndex = _cmbParity.SelectedIndex
+            };
+            await _services.Catalogs.SaveHardwareSetupAsync(hw);
 
-        ConfiguracionSistema cfg = await _services.Catalogs.GetConfigAsync();
-        cfg.VisorStx = (int)_numStx.Value;
-        cfg.VisorPosData = (int)_numPos.Value;
-        cfg.VisorLenData = (int)_numLen.Value;
-        cfg.VLimit = (int)_numLimit.Value;
-        cfg.VDelta = (int)_numDelta.Value;
-        await _services.Catalogs.SaveConfigAsync(cfg);
-        await _services.RefreshMetadataAsync();
-        MessageBox.Show(this, "Configuración de visor guardada correctamente.", "Visor", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        Close();
+            ConfiguracionSistema cfg = await _services.Catalogs.GetConfigAsync();
+            cfg.VisorStx = (int)_numStx.Value;
+            cfg.VisorPosData = (int)_numPos.Value;
+            cfg.VisorLenData = (int)_numLen.Value;
+            cfg.VLimit = (int)_numLimit.Value;
+            cfg.VDelta = (int)_numDelta.Value;
+            await _services.Catalogs.SaveConfigAsync(cfg);
+            await _services.RefreshMetadataAsync();
+
+            if (_services.AllowSerialOpen && !_services.TestMode)
+            {
+                if (!_services.Scale.TryOpenSerial(hw, _services.ConfigActual, out string? openErr))
+                {
+                    MessageBox.Show(
+                        this,
+                        $"Configuración guardada en BD, pero COM{hw.ComNumber} no pudo abrirse ahora:\r\n{openErr}\r\n\r\nEl visor operará en Modo Simulación hasta liberar/conectar el puerto.",
+                        "Visor Guardado con Advertencia",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    Close();
+                    return;
+                }
+            }
+
+            MessageBox.Show(this, "Configuración de visor guardada y aplicada correctamente.", "Visor", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Close();
+        }
+        finally
+        {
+            _isSaving = false;
+        }
     }
 }
 
@@ -297,6 +421,7 @@ public sealed class DinamicoSetupForm : Form
     private readonly NumericUpDown _numOver = new();
     private readonly NumericUpDown[] _offsets = new NumericUpDown[7];
     private readonly NumericUpDown[] _calibs = new NumericUpDown[7];
+    private bool _isSaving;
 
     public DinamicoSetupForm(AppServices services)
     {
@@ -324,7 +449,7 @@ public sealed class DinamicoSetupForm : Form
 
         var btnSave = new Button { Size = new Size(134, 36) };
         AppTheme.StylePrimaryButton(btnSave, AppIcon.Save, "Guardar", "Guardar parámetros dinámicos");
-        btnSave.Click += async (_, _) => await SaveAsync();
+        btnSave.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Guardar Pesaje Dinámico", SaveAsync);
 
         var btnReset = new Button { Size = new Size(164, 36) };
         AppTheme.StyleSecondaryButton(btnReset, AppIcon.Refresh, "Limpiar Offsets", "Reiniciar calibraciones y offsets a 0");
@@ -396,28 +521,40 @@ public sealed class DinamicoSetupForm : Form
 
     private async Task SaveAsync()
     {
+        if (_isSaving)
+        {
+            return;
+        }
         if (!PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.ConfigurarPesajeDinamico))
         {
             MessageBox.Show(this, "No está autorizado para modificar el pesaje dinámico MOP.", "Permisos", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        ConfiguracionSistema c = await _services.Catalogs.GetConfigAsync();
-        c.VmopCutLeft = (int)_numCutLeft.Value;
-        c.VmopCutRight = (int)_numCutRight.Value;
-        c.NroFiltros = (int)_numFiltros.Value;
-        c.DstUpFactor = (double)_numUp.Value;
-        c.DstDownFactor = (double)_numDown.Value;
-        c.VmopUnder = (int)_numUnder.Value;
-        c.VmopOver = (int)_numOver.Value;
-        for (int i = 0; i < 7; i++)
+        _isSaving = true;
+        try
         {
-            c.Calibraciones[i] = (int)_calibs[i].Value;
-            c.Offsets[i] = (int)_offsets[i].Value;
+            ConfiguracionSistema c = await _services.Catalogs.GetConfigAsync();
+            c.VmopCutLeft = (int)_numCutLeft.Value;
+            c.VmopCutRight = (int)_numCutRight.Value;
+            c.NroFiltros = (int)_numFiltros.Value;
+            c.DstUpFactor = (double)_numUp.Value;
+            c.DstDownFactor = (double)_numDown.Value;
+            c.VmopUnder = (int)_numUnder.Value;
+            c.VmopOver = (int)_numOver.Value;
+            for (int i = 0; i < 7; i++)
+            {
+                c.Calibraciones[i] = (int)_calibs[i].Value;
+                c.Offsets[i] = (int)_offsets[i].Value;
+            }
+            await _services.Catalogs.SaveConfigAsync(c);
+            await _services.RefreshMetadataAsync();
+            MessageBox.Show(this, "Parámetros dinámicos guardados correctamente.", "Pesaje Dinámico", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Close();
         }
-        await _services.Catalogs.SaveConfigAsync(c);
-        await _services.RefreshMetadataAsync();
-        MessageBox.Show(this, "Parámetros dinámicos guardados correctamente.", "Pesaje Dinámico", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        Close();
+        finally
+        {
+            _isSaving = false;
+        }
     }
 }
 
@@ -439,6 +576,7 @@ public sealed class InstalacionForm : Form
     private readonly CheckBox _chkConfirmPrint = new();
     private readonly ComboBox _cmbPrinter = new();
     private readonly ComboBox _cmbTipoCarga = new();
+    private bool _isSaving;
 
     public InstalacionForm(AppServices services)
     {
@@ -447,7 +585,7 @@ public sealed class InstalacionForm : Form
         Text = "Parámetros de Instalación";
         AppTheme.ConfigureResponsiveDialog(this, 680, 480, 640, 450, resizable: true);
         BuildUi();
-        Load += async (_, _) => await AppTheme.SafeLoadAsync(this, "Pesaje Dinámico MOP", LoadAsync);
+        Load += async (_, _) => await AppTheme.SafeLoadAsync(this, "Parámetros de Instalación", LoadAsync);
     }
 
     private void BuildUi()
@@ -511,7 +649,7 @@ public sealed class InstalacionForm : Form
 
         var btnSave = new Button { Location = new Point(365, 400), Size = new Size(128, 36) };
         AppTheme.StylePrimaryButton(btnSave, AppIcon.Save, "Guardar", "Guardar parámetros de instalación");
-        btnSave.Click += async (_, _) => await SaveAsync();
+        btnSave.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Guardar Parámetros de Instalación", SaveAsync);
 
         var btnClose = new Button { Location = new Point(502, 400), Size = new Size(122, 36) };
         AppTheme.StyleSecondaryButton(btnClose, AppIcon.Cancel, "Cerrar", "Cerrar");
@@ -540,6 +678,13 @@ public sealed class InstalacionForm : Form
 
     private async Task LoadAsync()
     {
+        var caps = await _services.SessionFactory.GetCapabilitiesAsync();
+        _txtEmpresa.MaxLength = caps.BasculaNombreMaxLength;
+        _txtRut.MaxLength = caps.BasculaRutMaxLength;
+        _txtDir.MaxLength = caps.BasculaDireccionMaxLength;
+        _txtDescripBasc.MaxLength = caps.BasculaDescripMaxLength;
+        _txtNroInst.MaxLength = caps.BasculaNroInstMaxLength;
+
         BasculaInfo b = await _services.Catalogs.GetBasculaAsync(1);
         ConfiguracionSistema c = await _services.Catalogs.GetConfigAsync();
         FoliosSistema f = await _services.Catalogs.GetFoliosAsync();
@@ -573,42 +718,54 @@ public sealed class InstalacionForm : Form
 
     private async Task SaveAsync()
     {
+        if (_isSaving)
+        {
+            return;
+        }
         if (!PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.ConfigurarInstalacion))
         {
             MessageBox.Show(this, "No está autorizado para modificar parámetros de instalación.", "Permisos", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        BasculaInfo b = await _services.Catalogs.GetBasculaAsync(1);
-        b.NombreEmpresa = _txtEmpresa.Text.Trim();
-        b.Rut = _txtRut.Text.Trim();
-        b.Direccion = _txtDir.Text.Trim();
-        b.Descripcion = _txtDescripBasc.Text.Trim();
-        b.NroInstalacion = _txtNroInst.Text.Trim();
-        b.FolioPesajeMop = (int)_numFolioMop.Value;
-        await _services.Catalogs.SaveBasculaAsync(b, _services.UsuarioActual?.Id ?? 0);
-
-        ConfiguracionSistema c = await _services.Catalogs.GetConfigAsync();
-        c.NroCopiasTicket = (int)_numCopias.Value;
-        c.PorcentajeTara = (int)_numPorcTara.Value;
-        c.CeroBasculaKg = (int)_numCeroKg.Value;
-        c.BasculaEnCeroActivo = _chkCero.Checked;
-        c.ConfirmarImpresionTicket = _chkConfirmPrint.Checked;
-        if (_cmbPrinter.SelectedIndex >= 0) c.PrintIndexTicket = _cmbPrinter.SelectedIndex;
-        await _services.Catalogs.SaveConfigAsync(c);
-
-        FoliosSistema f = await _services.Catalogs.GetFoliosAsync();
-        f.FolioPesaje = (int)_numFolio.Value;
-        f.FolioPesajeMop = (int)_numFolioMop.Value;
-        await _services.Catalogs.SaveFoliosAsync(f);
-
-        if (_cmbTipoCarga.SelectedItem is TipoCarga tc)
+        _isSaving = true;
+        try
         {
-            await _services.Catalogs.SaveTipoCargaNormalAsync(tc.Codigo);
-        }
+            BasculaInfo b = await _services.Catalogs.GetBasculaAsync(1);
+            b.NombreEmpresa = _txtEmpresa.Text.Trim();
+            b.Rut = _txtRut.Text.Trim();
+            b.Direccion = _txtDir.Text.Trim();
+            b.Descripcion = _txtDescripBasc.Text.Trim();
+            b.NroInstalacion = _txtNroInst.Text.Trim();
+            b.FolioPesajeMop = (int)_numFolioMop.Value;
+            await _services.Catalogs.SaveBasculaAsync(b, _services.UsuarioActual?.Id ?? 0);
 
-        await _services.RefreshMetadataAsync();
-        MessageBox.Show(this, "Parámetros guardados correctamente.", "Instalación", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        Close();
+            ConfiguracionSistema c = await _services.Catalogs.GetConfigAsync();
+            c.NroCopiasTicket = (int)_numCopias.Value;
+            c.PorcentajeTara = (int)_numPorcTara.Value;
+            c.CeroBasculaKg = (int)_numCeroKg.Value;
+            c.BasculaEnCeroActivo = _chkCero.Checked;
+            c.ConfirmarImpresionTicket = _chkConfirmPrint.Checked;
+            if (_cmbPrinter.SelectedIndex >= 0) c.PrintIndexTicket = _cmbPrinter.SelectedIndex;
+            await _services.Catalogs.SaveConfigAsync(c);
+
+            FoliosSistema f = await _services.Catalogs.GetFoliosAsync();
+            f.FolioPesaje = (int)_numFolio.Value;
+            f.FolioPesajeMop = (int)_numFolioMop.Value;
+            await _services.Catalogs.SaveFoliosAsync(f);
+
+            if (_cmbTipoCarga.SelectedItem is TipoCarga tc)
+            {
+                await _services.Catalogs.SaveTipoCargaNormalAsync(tc.Codigo);
+            }
+
+            await _services.RefreshMetadataAsync();
+            MessageBox.Show(this, "Parámetros guardados correctamente.", "Instalación", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Close();
+        }
+        finally
+        {
+            _isSaving = false;
+        }
     }
 }
 

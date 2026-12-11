@@ -25,7 +25,14 @@ public sealed record DatabaseCapabilities(
     int UsernameMaxLength,
     bool HasPesajesFardos = false,
     bool HasTransitoFardos = false,
-    bool HasTranAnulFardos = false)
+    bool HasTranAnulFardos = false,
+    int BasculaDescripMaxLength = 25,
+    int BasculaNroInstMaxLength = 10,
+    int BasculaRutMaxLength = 12,
+    int BasculaNombreMaxLength = 30,
+    int BasculaDireccionMaxLength = 30,
+    int HwDeviceMaxLength = 12,
+    bool HwPrinterIsInteger = false)
 {
     public bool IsLegacySchema => !HasAuditLog || !HasGenPesaje || !HasLogIngresoId || PasswordMaxLength < 60;
 }
@@ -102,6 +109,13 @@ public sealed class DatabaseSessionFactory
         bool hasPesajesFardos = await ColumnExistsAsync(conn, "DBPESAJES", "FARDOS", ct).ConfigureAwait(false);
         bool hasTransitoFardos = await ColumnExistsAsync(conn, "DBTRANSITO", "FARDOS", ct).ConfigureAwait(false);
         bool hasTranAnulFardos = await ColumnExistsAsync(conn, "DBTRAN_ANUL", "FARDOS", ct).ConfigureAwait(false);
+        int bascDescripLen = await GetColumnLengthAsync(conn, "DBBASCULAS", "DESCRIP", 25, ct).ConfigureAwait(false);
+        int bascNroInstLen = await GetColumnLengthAsync(conn, "DBBASCULAS", "NROINST", 10, ct).ConfigureAwait(false);
+        int bascRutLen = await GetColumnLengthAsync(conn, "DBBASCULAS", "RUT", 12, ct).ConfigureAwait(false);
+        int bascNombreLen = await GetColumnLengthAsync(conn, "DBBASCULAS", "NOMBRE", 30, ct).ConfigureAwait(false);
+        int bascDirLen = await GetColumnLengthAsync(conn, "DBBASCULAS", "DIRECCION", 30, ct).ConfigureAwait(false);
+        int hwDevLen = await GetColumnLengthAsync(conn, "DBHWSETUP", "DEVICE", 12, ct).ConfigureAwait(false);
+        bool hwPrinterInt = await IsIntegerColumnAsync(conn, "DBHWSETUP", "PRINTER", ct).ConfigureAwait(false);
 
         return new DatabaseCapabilities(
             HasAuditLog: hasAudit,
@@ -121,7 +135,14 @@ public sealed class DatabaseSessionFactory
             UsernameMaxLength: userLen,
             HasPesajesFardos: hasPesajesFardos,
             HasTransitoFardos: hasTransitoFardos,
-            HasTranAnulFardos: hasTranAnulFardos);
+            HasTranAnulFardos: hasTranAnulFardos,
+            BasculaDescripMaxLength: bascDescripLen,
+            BasculaNroInstMaxLength: bascNroInstLen,
+            BasculaRutMaxLength: bascRutLen,
+            BasculaNombreMaxLength: bascNombreLen,
+            BasculaDireccionMaxLength: bascDirLen,
+            HwDeviceMaxLength: hwDevLen,
+            HwPrinterIsInteger: hwPrinterInt);
     }
 
     public async Task ExecuteInTransactionAsync(Func<FbConnection, FbTransaction, Task> action, CancellationToken ct = default)

@@ -25,6 +25,7 @@ public sealed class AppServices : IDisposable
 
     public DatabaseSettings DatabaseSettings { get; private set; }
     public bool TestMode { get; }
+    public bool AllowSerialOpen { get; set; } = true;
     public DatabaseSessionFactory SessionFactory { get; private set; }
     public CatalogRepository Catalogs { get; private set; }
     public SecurityRepository Security { get; private set; }
@@ -73,9 +74,33 @@ public sealed class AppServices : IDisposable
     {
         ConfigActual = await Catalogs.GetConfigAsync(ct).ConfigureAwait(false);
         HardwareSetup setup = await Catalogs.GetHardwareSetupAsync("BASCULA", ct).ConfigureAwait(false);
-        if (TestMode || !Scale.TryOpenSerial(setup, ConfigActual, out _))
+
+        if (TestMode)
         {
-            Scale.EnableSimulation(ConfigActual, 0);
+            Scale.EnableSimulation(ConfigActual, 0, "MODO SIMULACIÓN / PRUEBA (/TEST)");
+            return;
+        }
+
+        if (!AllowSerialOpen)
+        {
+            Scale.EnableSimulation(ConfigActual, 0, "MODO CONSULTA / SIMULACIÓN (COM LIBRE)");
+            return;
+        }
+
+        if (!Domain.Security.PermissionService.EstaAutorizado(UsuarioActual, Domain.Security.AccionAutorizacion.IngresarPesaje))
+        {
+            Scale.EnableSimulation(ConfigActual, 0, "MODO SOLO CONSULTA (COM LIBRE)");
+            return;
+        }
+
+        if (!Scale.TryOpenSerial(setup, ConfigActual, out string? openErr))
+        {
+            string shortErr = string.IsNullOrWhiteSpace(openErr) ? $"COM{setup.ComNumber} no disponible" : openErr;
+            if (shortErr.Length > 48)
+            {
+                shortErr = shortErr[..48] + "...";
+            }
+            Scale.EnableSimulation(ConfigActual, 0, $"SIMULACIÓN ({shortErr})");
         }
     }
 

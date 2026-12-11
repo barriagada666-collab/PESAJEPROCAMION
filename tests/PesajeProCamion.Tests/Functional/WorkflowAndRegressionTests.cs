@@ -610,4 +610,79 @@ public sealed class WorkflowAndRegressionTests
             if (File.Exists(fdbPath)) File.Delete(fdbPath);
         }
     }
+
+    [Fact]
+    [Trait("Requires", "LocalFixture")]
+    public async Task CatalogRepository_SaveBasculaAndHardwareSetup_NeverTruncateOnLegacySchema()
+    {
+        string fdbPath = Path.Combine(Path.GetTempPath(), $"wm_basc_leg_{Guid.NewGuid():N}.fdb");
+        var settings = new DatabaseSettings { DataSource = "localhost", Port = 3050, DatabasePath = fdbPath };
+        try
+        {
+            await FirebirdSchemaManager.EnsureDatabaseInitializedAsync(settings);
+            await using (var rawConn = new FirebirdSql.Data.FirebirdClient.FbConnection(settings.BuildConnectionString()))
+            {
+                await rawConn.OpenAsync();
+                string[] alterSql =
+                [
+                    "ALTER TABLE DBBASCULAS DROP DESCRIP",
+                    "ALTER TABLE DBBASCULAS ADD DESCRIP VARCHAR(25)",
+                    "ALTER TABLE DBBASCULAS DROP NOMBRE",
+                    "ALTER TABLE DBBASCULAS ADD NOMBRE VARCHAR(30)",
+                    "ALTER TABLE DBBASCULAS DROP DIRECCION",
+                    "ALTER TABLE DBBASCULAS ADD DIRECCION VARCHAR(30)",
+                    "ALTER TABLE DBHWSETUP DROP PRINTER",
+                    "ALTER TABLE DBHWSETUP ADD PRINTER SMALLINT"
+                ];
+                foreach (string sql in alterSql)
+                {
+                    await using var cmd = new FirebirdSql.Data.FirebirdClient.FbCommand(sql, rawConn);
+                    await cmd.ExecuteNonQueryAsync();
+                }
+            }
+
+            DatabaseSessionFactory.InvalidateCapabilitiesCache();
+            var db = new DatabaseSessionFactory(settings);
+            DatabaseCapabilities caps = await db.GetCapabilitiesAsync();
+            Assert.Equal(25, caps.BasculaDescripMaxLength);
+            Assert.Equal(30, caps.BasculaNombreMaxLength);
+            Assert.Equal(30, caps.BasculaDireccionMaxLength);
+            Assert.True(caps.HwPrinterIsInteger);
+
+            var catalogs = new CatalogRepository(db);
+            await catalogs.SaveBasculaAsync(new BasculaInfo
+            {
+                Bascula = 1,
+                Descripcion = "VIRGINIA BRAVO 655 BODEGA VICKY PLANTA 1 EXTENDIDA",
+                NombreEmpresa = "CAMBIASO HERMANOS SOCIEDAD ANONIMA COMERCIAL CHILE",
+                Direccion = "VIRGINIA BRAVO 655 BODEGA VICKY PLACILLA VALPARAISO",
+                Rut = "80500400-1",
+                NroInstalacion = "INST-000123456",
+                FolioPesajeMop = 5
+            }, usuarioId: 1);
+
+            BasculaInfo saved = await catalogs.GetBasculaAsync(1);
+            Assert.Equal(25, saved.Descripcion.Length);
+            Assert.Equal(30, saved.NombreEmpresa.Length);
+            Assert.Equal(30, saved.Direccion.Length);
+            Assert.Equal(10, saved.NroInstalacion.Length);
+
+            await catalogs.SaveHardwareSetupAsync(new HardwareSetup
+            {
+                Device = "BASCULA_EXTENDIDA",
+                ComNumber = 3,
+                BaudRateIndex = 0,
+                ParityIndex = 0,
+                DataBitsIndex = 1,
+                Printer = "Microsoft Print to PDF"
+            });
+            HardwareSetup savedHw = await catalogs.GetHardwareSetupAsync("BASCULA_EXTENDIDA"[..caps.HwDeviceMaxLength]);
+            Assert.Equal(3, savedHw.ComNumber);
+        }
+        finally
+        {
+            FirebirdSql.Data.FirebirdClient.FbConnection.ClearAllPools();
+            if (File.Exists(fdbPath)) File.Delete(fdbPath);
+        }
+    }
 }
