@@ -33,6 +33,7 @@ public sealed class VisorSetupForm : Form
     private readonly TextBox _txtRaw = new();
     private readonly TextBox _txtParsed = new();
     private bool _isSaving;
+    private bool _saved;
 
     public VisorSetupForm(AppServices services)
     {
@@ -42,7 +43,14 @@ public sealed class VisorSetupForm : Form
         AppTheme.ConfigureResponsiveDialog(this, 780, 595, 740, 545, resizable: true);
         BuildUi();
         Load += async (_, _) => await AppTheme.SafeLoadAsync(this, "Visor RS-232", LoadCurrentAsync);
-        FormClosing += (_, _) => _services.Scale.ReadingReceived -= OnReading;
+        FormClosing += (_, _) =>
+        {
+            _services.Scale.ReadingReceived -= OnReading;
+            if (!_saved)
+            {
+                _services.Scale.UpdateConfig(_services.ConfigActual);
+            }
+        };
     }
 
     protected override void Dispose(bool disposing)
@@ -263,7 +271,7 @@ public sealed class VisorSetupForm : Form
 
     private ConfiguracionSistema BuildTempConfig()
     {
-        ConfiguracionSistema cfg = _services.ConfigActual;
+        ConfiguracionSistema cfg = _services.ConfigActual.Clone();
         cfg.VisorStx = (int)_numStx.Value;
         cfg.VisorPosData = (int)_numPos.Value;
         cfg.VisorLenData = (int)_numLen.Value;
@@ -372,7 +380,8 @@ public sealed class VisorSetupForm : Form
                 DataBitsIndex = _cmbDataBits.SelectedIndex,
                 ParityIndex = _cmbParity.SelectedIndex
             };
-            await _services.Catalogs.SaveHardwareSetupAsync(hw);
+            short actorId = _services.UsuarioActual?.Id ?? 0;
+            await _services.Catalogs.SaveHardwareSetupAsync(hw, actorId);
 
             ConfiguracionSistema cfg = await _services.Catalogs.GetConfigAsync();
             cfg.VisorStx = (int)_numStx.Value;
@@ -380,8 +389,9 @@ public sealed class VisorSetupForm : Form
             cfg.VisorLenData = (int)_numLen.Value;
             cfg.VLimit = (int)_numLimit.Value;
             cfg.VDelta = (int)_numDelta.Value;
-            await _services.Catalogs.SaveConfigAsync(cfg);
+            await _services.Catalogs.SaveConfigAsync(cfg, actorId);
             await _services.RefreshMetadataAsync();
+            _saved = true;
 
             if (_services.AllowSerialOpen && !_services.TestMode)
             {
@@ -428,7 +438,7 @@ public sealed class DinamicoSetupForm : Form
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
         Text = "Configuración Pesaje Dinámico MOP";
-        AppTheme.ConfigureResponsiveDialog(this, 680, 468, 640, 440, resizable: true);
+        AppTheme.ConfigureResponsiveDialog(this, 680, 505, 640, 468, resizable: true);
         BuildUi();
         Load += async (_, _) => await AppTheme.SafeLoadAsync(this, "Pesaje Dinámico MOP", LoadAsync);
     }
@@ -546,7 +556,7 @@ public sealed class DinamicoSetupForm : Form
                 c.Calibraciones[i] = (int)_calibs[i].Value;
                 c.Offsets[i] = (int)_offsets[i].Value;
             }
-            await _services.Catalogs.SaveConfigAsync(c);
+            await _services.Catalogs.SaveConfigAsync(c, _services.UsuarioActual?.Id ?? 0);
             await _services.RefreshMetadataAsync();
             MessageBox.Show(this, "Parámetros dinámicos guardados correctamente.", "Pesaje Dinámico", MessageBoxButtons.OK, MessageBoxIcon.Information);
             Close();
@@ -583,48 +593,43 @@ public sealed class InstalacionForm : Form
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
         Text = "Parámetros de Instalación";
-        AppTheme.ConfigureResponsiveDialog(this, 680, 480, 640, 450, resizable: true);
+        AppTheme.ConfigureResponsiveDialog(this, 690, 515, 640, 460, resizable: true);
         BuildUi();
         Load += async (_, _) => await AppTheme.SafeLoadAsync(this, "Parámetros de Instalación", LoadAsync);
     }
 
     private void BuildUi()
     {
-        AddT("Razón Social", _txtEmpresa, 18, 360);
-        AddT("RUT Empresa", _txtRut, 52, 160);
-        AddT("Dirección Planta", _txtDir, 86, 440);
-        AddT("Nombre Báscula", _txtDescripBasc, 120, 260);
-        AddT("Nro. Instalación", _txtNroInst, 154, 100);
-
-        AddN("Folio Pesaje Sig.", _numFolio, 1, 99_999_999, 188, 160);
-        AddN("Folio MOP Sig.", _numFolioMop, 1, 99_999_999, 188, 430);
-        AddN("Copias Ticket", _numCopias, 1, 10, 224, 160);
-        AddN("Tolerancia Tara %", _numPorcTara, 0, 100, 224, 430);
-        AddN("Banda Cero (kg)", _numCeroKg, 0, 1000, 260, 160);
-
-        _chkCero.Text = "Exigir báscula en cero entre pesajes";
-        _chkCero.Location = new Point(300, 262);
-        _chkCero.AutoSize = true;
-
-        _chkConfirmPrint.Text = "Confirmar antes de imprimir ticket";
-        _chkConfirmPrint.Location = new Point(160, 294);
-        _chkConfirmPrint.AutoSize = true;
-
-        Controls.Add(new Label { Text = "Impresora Tickets", Location = new Point(22, 326), AutoSize = true });
-        _cmbPrinter.Location = new Point(160, 324);
-        _cmbPrinter.Width = 440;
-        _cmbPrinter.DropDownStyle = ComboBoxStyle.DropDownList;
-        foreach (string p in PrinterSettings.InstalledPrinters)
+        var header = new Panel { Dock = DockStyle.Top, Height = 42 };
+        header.Paint += (_, e) => AppTheme.PaintTealGradient(e.Graphics, header.ClientRectangle);
+        header.Controls.Add(new Label
         {
-            _cmbPrinter.Items.Add(p);
-        }
+            Dock = DockStyle.Fill,
+            Padding = new Padding(14, 0, 14, 0),
+            ForeColor = Color.White,
+            BackColor = Color.Transparent,
+            Font = AppTheme.FontBodyBold,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Text = "Parámetros Generales de Instalación, Folios, Báscula e Impresora"
+        });
 
-        Controls.Add(new Label { Text = "Tipo Carga Defecto", Location = new Point(22, 360), AutoSize = true });
-        _cmbTipoCarga.Location = new Point(160, 358);
-        _cmbTipoCarga.Width = 300;
-        _cmbTipoCarga.DropDownStyle = ComboBoxStyle.DropDownList;
+        var footer = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 52,
+            FlowDirection = FlowDirection.RightToLeft,
+            BackColor = AppTheme.SurfaceCard,
+            Padding = new Padding(12, 8, 16, 8)
+        };
+        var btnClose = new Button { Size = new Size(122, 36) };
+        AppTheme.StyleSecondaryButton(btnClose, AppIcon.Cancel, "Cerrar", "Cerrar");
+        btnClose.Click += (_, _) => Close();
 
-        var btnTestTicket = new Button { Location = new Point(22, 400), Size = new Size(192, 36) };
+        var btnSave = new Button { Size = new Size(128, 36) };
+        AppTheme.StylePrimaryButton(btnSave, AppIcon.Save, "Guardar", "Guardar parámetros de instalación");
+        btnSave.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Guardar Parámetros de Instalación", SaveAsync);
+
+        var btnTestTicket = new Button { Size = new Size(192, 36) };
         AppTheme.StyleSecondaryButton(btnTestTicket, AppIcon.Print, "Imprimir Test Ticket", "Generar ticket de prueba");
         btnTestTicket.Click += (_, _) =>
         {
@@ -646,34 +651,64 @@ public sealed class InstalacionForm : Form
             using var prev = new PrintPreviewDialog { Document = doc, Width = 780, Height = 580 };
             prev.ShowDialog(this);
         };
+        footer.Controls.AddRange([btnClose, btnSave, btnTestTicket]);
 
-        var btnSave = new Button { Location = new Point(365, 400), Size = new Size(128, 36) };
-        AppTheme.StylePrimaryButton(btnSave, AppIcon.Save, "Guardar", "Guardar parámetros de instalación");
-        btnSave.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Guardar Parámetros de Instalación", SaveAsync);
+        var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(6) };
 
-        var btnClose = new Button { Location = new Point(502, 400), Size = new Size(122, 36) };
-        AppTheme.StyleSecondaryButton(btnClose, AppIcon.Cancel, "Cerrar", "Cerrar");
-        btnClose.Click += (_, _) => Close();
+        AddT(body, "Razón Social", _txtEmpresa, 14, 440);
+        AddT(body, "RUT Empresa", _txtRut, 48, 160);
+        AddT(body, "Dirección Planta", _txtDir, 82, 440);
+        AddT(body, "Nombre Báscula", _txtDescripBasc, 116, 260);
+        AddT(body, "Nro. Instalación", _txtNroInst, 150, 100);
 
-        Controls.AddRange([_chkCero, _chkConfirmPrint, _cmbPrinter, _cmbTipoCarga, btnTestTicket, btnSave, btnClose]);
+        AddN(body, "Folio Pesaje Sig.", _numFolio, 1, 99_999_999, 184, 160);
+        AddN(body, "Folio MOP Sig.", _numFolioMop, 1, 99_999_999, 184, 430);
+        AddN(body, "Copias Ticket", _numCopias, 1, 10, 220, 160);
+        AddN(body, "Tolerancia Tara %", _numPorcTara, 0, 100, 220, 430);
+        AddN(body, "Banda Cero (kg)", _numCeroKg, 0, 1000, 256, 160);
+
+        _chkCero.Text = "Exigir báscula en cero entre pesajes";
+        _chkCero.Location = new Point(300, 258);
+        _chkCero.AutoSize = true;
+
+        _chkConfirmPrint.Text = "Confirmar antes de imprimir ticket";
+        _chkConfirmPrint.Location = new Point(160, 290);
+        _chkConfirmPrint.AutoSize = true;
+
+        body.Controls.Add(new Label { Text = "Impresora Tickets", Location = new Point(22, 322), AutoSize = true });
+        _cmbPrinter.Location = new Point(160, 320);
+        _cmbPrinter.Width = 440;
+        _cmbPrinter.DropDownStyle = ComboBoxStyle.DropDownList;
+        foreach (string p in PrinterSettings.InstalledPrinters)
+        {
+            _cmbPrinter.Items.Add(p);
+        }
+
+        body.Controls.Add(new Label { Text = "Tipo Carga Defecto", Location = new Point(22, 356), AutoSize = true });
+        _cmbTipoCarga.Location = new Point(160, 354);
+        _cmbTipoCarga.Width = 300;
+        _cmbTipoCarga.DropDownStyle = ComboBoxStyle.DropDownList;
+
+        body.Controls.AddRange([_chkCero, _chkConfirmPrint, _cmbPrinter, _cmbTipoCarga]);
+        Controls.AddRange([body, footer, header]);
     }
 
-    private void AddT(string lbl, TextBox tb, int y, int width)
+    private static void AddT(Panel host, string lbl, TextBox tb, int y, int width)
     {
-        Controls.Add(new Label { Text = lbl, Location = new Point(22, y + 3), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) });
+        host.Controls.Add(new Label { Text = lbl, Location = new Point(22, y + 3), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) });
         tb.Location = new Point(160, y);
         tb.Width = width;
-        Controls.Add(tb);
+        host.Controls.Add(tb);
     }
 
-    private void AddN(string lbl, NumericUpDown n, int min, int max, int y, int x)
+    private static void AddN(Panel host, string lbl, NumericUpDown n, int min, int max, int y, int x)
     {
-        Controls.Add(new Label { Text = lbl, Location = new Point(x - 138, y + 3), AutoSize = true });
+        host.Controls.Add(new Label { Text = lbl, Location = new Point(x - 138, y + 3), AutoSize = true });
         n.Location = new Point(x, y);
         n.Width = 110;
         n.Minimum = min;
         n.Maximum = max;
-        Controls.Add(n);
+        host.Controls.Add(n);
     }
 
     private async Task LoadAsync()
@@ -730,6 +765,7 @@ public sealed class InstalacionForm : Form
         _isSaving = true;
         try
         {
+            short actorId = _services.UsuarioActual?.Id ?? 0;
             BasculaInfo b = await _services.Catalogs.GetBasculaAsync(1);
             b.NombreEmpresa = _txtEmpresa.Text.Trim();
             b.Rut = _txtRut.Text.Trim();
@@ -737,7 +773,7 @@ public sealed class InstalacionForm : Form
             b.Descripcion = _txtDescripBasc.Text.Trim();
             b.NroInstalacion = _txtNroInst.Text.Trim();
             b.FolioPesajeMop = (int)_numFolioMop.Value;
-            await _services.Catalogs.SaveBasculaAsync(b, _services.UsuarioActual?.Id ?? 0);
+            await _services.Catalogs.SaveBasculaAsync(b, actorId);
 
             ConfiguracionSistema c = await _services.Catalogs.GetConfigAsync();
             c.NroCopiasTicket = (int)_numCopias.Value;
@@ -746,12 +782,12 @@ public sealed class InstalacionForm : Form
             c.BasculaEnCeroActivo = _chkCero.Checked;
             c.ConfirmarImpresionTicket = _chkConfirmPrint.Checked;
             if (_cmbPrinter.SelectedIndex >= 0) c.PrintIndexTicket = _cmbPrinter.SelectedIndex;
-            await _services.Catalogs.SaveConfigAsync(c);
+            await _services.Catalogs.SaveConfigAsync(c, actorId);
 
             FoliosSistema f = await _services.Catalogs.GetFoliosAsync();
             f.FolioPesaje = (int)_numFolio.Value;
             f.FolioPesajeMop = (int)_numFolioMop.Value;
-            await _services.Catalogs.SaveFoliosAsync(f);
+            await _services.Catalogs.SaveFoliosAsync(f, actorId);
 
             if (_cmbTipoCarga.SelectedItem is TipoCarga tc)
             {

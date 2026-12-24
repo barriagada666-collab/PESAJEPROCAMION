@@ -217,7 +217,7 @@ public sealed class LoginForm : Form
         AppTheme.StyleSecondaryButton(_btnConexionBd, AppIcon.Database, "Servidor BD", "Configurar conexión local o remota y probar ruta UNC/TCP", null, _toolTip);
         _btnConexionBd.Click += async (_, _) =>
         {
-            using var dlg = new DatabaseConnectionForm(_services);
+            using var dlg = new DatabaseConnectionForm(_services, requireAdminForMaintenance: _usuarios.Count > 0);
             if (dlg.ShowDialog(this) == DialogResult.OK)
             {
                 _lblRemoteBadge.Text = $"Servidor:\r\n{_services.DatabaseSettings.DataSource}\r\nPuerto {_services.DatabaseSettings.Port}";
@@ -364,6 +364,26 @@ public sealed class LoginForm : Form
             _services.UsuarioActual = authenticated;
             _services.SistemaActivoId = sistemaLog;
             SelectedModuleId = modulo;
+
+            if (string.Equals(_txtPassword.Text, "Cambias0", StringComparison.Ordinal) &&
+                PermissionService.EstaAutorizado(authenticated, AccionAutorizacion.CambiarPassword))
+            {
+                if (MessageBox.Show(
+                        this,
+                        "Ha iniciado sesión con la contraseña inicial predeterminada.\r\nPor seguridad operacional, ¿desea definir una contraseña personal ahora?",
+                        "Recomendación de Seguridad",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    using var cpDlg = new ChangePasswordForm();
+                    if (cpDlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        await _services.Security.ChangePasswordAsync(authenticated.Id, cpDlg.NuevaPassword, authenticated.Id);
+                        MessageBox.Show(this, "Contraseña actualizada correctamente.", "Seguridad", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                }
+            }
+
             DialogResult = DialogResult.OK;
             Close();
         }

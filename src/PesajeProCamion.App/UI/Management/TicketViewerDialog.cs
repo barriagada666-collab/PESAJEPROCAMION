@@ -59,9 +59,9 @@ public sealed class TicketViewerDialog : Form
     private readonly TextBox _txtChofer = new();
     private readonly TextBox _txtGuia = new() { MaxLength = 50, CharacterCasing = CharacterCasing.Upper };
     private readonly NumericUpDown _numFardos = new() { Minimum = 0, Maximum = 999_999, ThousandsSeparator = true };
-    private readonly NumericUpDown _numBruto = new() { Maximum = 200_000, ThousandsSeparator = true };
-    private readonly NumericUpDown _numTara = new() { Maximum = 200_000, ThousandsSeparator = true };
-    private readonly NumericUpDown _numNeto = new() { Maximum = 200_000, ThousandsSeparator = true };
+    private readonly NumericUpDown _numBruto = new() { Maximum = 999_999, ThousandsSeparator = true };
+    private readonly NumericUpDown _numTara = new() { Maximum = 999_999, ThousandsSeparator = true };
+    private readonly NumericUpDown _numNeto = new() { Maximum = 999_999, ThousandsSeparator = true };
     private readonly TextBox _txtObs1 = new() { MaxLength = 120 };
     private readonly TextBox _txtObs2 = new() { MaxLength = 120 };
 
@@ -77,7 +77,119 @@ public sealed class TicketViewerDialog : Form
         Text = $"Visor y Editor de Ticket — {TicketCustomizationHelper.FormatFolioHeader(pesaje.FolioPesaje)}";
         AppTheme.ConfigureResponsiveDialog(this, 1180, 790, 990, 680, resizable: true);
         BuildUi();
+        WireViewerSynchronization();
         BindInitialState();
+    }
+
+    private void WireViewerSynchronization()
+    {
+        void SyncAutoNeto()
+        {
+            if (_suppressLiveSync || _isEnProceso || _pesaje.Anulado) return;
+            if (_numBruto.Focused || _numTara.Focused)
+            {
+                _suppressLiveSync = true;
+                try
+                {
+                    _numNeto.Value = Math.Clamp(Math.Abs((int)_numBruto.Value - (int)_numTara.Value), 0, 999_999);
+                    _workingTicket.Bruto = (int)_numBruto.Value;
+                    _workingTicket.Tara = (int)_numTara.Value;
+                    _workingTicket.Neto = (int)_numNeto.Value;
+                    _ticketCanvas.Invalidate();
+                }
+                finally
+                {
+                    _suppressLiveSync = false;
+                }
+            }
+        }
+
+        _numBruto.ValueChanged += (_, _) => SyncAutoNeto();
+        _numTara.ValueChanged += (_, _) => SyncAutoNeto();
+
+        _txtCliente.Leave += async (_, _) => await ResolveInlineCatalogAsync("CLIENTE", _txtCliente, v => _workingTicket.Cliente = v, v => _workingTicket.NombreCliente = v);
+        _txtProducto.Leave += async (_, _) => await ResolveInlineCatalogAsync("PRODUCTO", _txtProducto, v => _workingTicket.Producto = v, v => _workingTicket.NombreProducto = v);
+        _txtOrigen.Leave += async (_, _) => await ResolveInlineCatalogAsync("ORIGEN", _txtOrigen, v => _workingTicket.Origen = v, v => _workingTicket.NombreOrigen = v);
+        _txtDestino.Leave += async (_, _) => await ResolveInlineCatalogAsync("DESTINO", _txtDestino, v => _workingTicket.Destino = v, v => _workingTicket.NombreDestino = v);
+        _txtTransp.Leave += async (_, _) => await ResolveInlineCatalogAsync("TRANSP", _txtTransp, v => _workingTicket.Transportista = v, v => _workingTicket.NombreTransportista = v);
+        _txtChofer.Leave += async (_, _) => await ResolveInlineCatalogAsync("CHOFER", _txtChofer, v => _workingTicket.Chofer = v, v => _workingTicket.NombreChofer = v);
+
+        if (_pesaje.Anulado)
+        {
+            foreach (Control c in new Control[] { _txtEmpresa, _cmbTipo, _txtPatente, _txtAcoplado, _txtCliente, _txtProducto, _txtOrigen, _txtDestino, _txtTransp, _txtChofer, _txtGuia, _numFardos, _numBruto, _numTara, _numNeto, _txtObs1, _txtObs2 })
+            {
+                c.Enabled = false;
+            }
+            _btnSaveInline.Enabled = false;
+            _tt.SetToolTip(_btnSaveInline, "Ticket ANULADO: solo lectura. Reactívelo desde Gestión para modificarlo.");
+        }
+    }
+
+    private async Task ResolveInlineCatalogAsync(string kind, TextBox box, Action<string> setCode, Action<string> setName)
+    {
+        if (_suppressLiveSync || IsDisposed) return;
+        string raw = box.Text.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            setCode(string.Empty);
+            setName(string.Empty);
+            _ticketCanvas.Invalidate();
+            return;
+        }
+
+        try
+        {
+            switch (kind)
+            {
+                case "CLIENTE":
+                    var clis = await _services.Catalogs.GetClientesAsync();
+                    Cliente? mc = clis.FirstOrDefault(x => x.Rut.Equals(raw, StringComparison.OrdinalIgnoreCase) || x.Nombre.Equals(raw, StringComparison.OrdinalIgnoreCase))
+                        ?? clis.FirstOrDefault(x => x.Nombre.Contains(raw, StringComparison.OrdinalIgnoreCase));
+                    if (mc is not null) { setCode(mc.Rut); setName(mc.Nombre); box.Text = mc.Nombre; }
+                    else if (raw.Length <= 10) { setCode(raw); setName(raw); }
+                    break;
+                case "PRODUCTO":
+                    var prods = await _services.Catalogs.GetProductosAsync();
+                    Producto? mp = prods.FirstOrDefault(x => x.Codigo.Equals(raw, StringComparison.OrdinalIgnoreCase) || x.Descripcion.Equals(raw, StringComparison.OrdinalIgnoreCase))
+                        ?? prods.FirstOrDefault(x => x.Descripcion.Contains(raw, StringComparison.OrdinalIgnoreCase));
+                    if (mp is not null) { setCode(mp.Codigo); setName(mp.Descripcion); box.Text = mp.Descripcion; }
+                    else if (raw.Length <= 12) { setCode(raw); setName(raw); }
+                    break;
+                case "ORIGEN":
+                    var origs = await _services.Catalogs.GetOrigenesAsync();
+                    Origen? mo = origs.FirstOrDefault(x => x.Codigo.Equals(raw, StringComparison.OrdinalIgnoreCase) || x.Descripcion.Equals(raw, StringComparison.OrdinalIgnoreCase))
+                        ?? origs.FirstOrDefault(x => x.Descripcion.Contains(raw, StringComparison.OrdinalIgnoreCase));
+                    if (mo is not null) { setCode(mo.Codigo); setName(mo.Descripcion); box.Text = mo.Descripcion; }
+                    else if (raw.Length <= 10) { setCode(raw); setName(raw); }
+                    break;
+                case "DESTINO":
+                    var dests = await _services.Catalogs.GetDestinosAsync();
+                    Destino? md = dests.FirstOrDefault(x => x.Codigo.Equals(raw, StringComparison.OrdinalIgnoreCase) || x.Descripcion.Equals(raw, StringComparison.OrdinalIgnoreCase))
+                        ?? dests.FirstOrDefault(x => x.Descripcion.Contains(raw, StringComparison.OrdinalIgnoreCase));
+                    if (md is not null) { setCode(md.Codigo); setName(md.Descripcion); box.Text = md.Descripcion; }
+                    else if (raw.Length <= 10) { setCode(raw); setName(raw); }
+                    break;
+                case "TRANSP":
+                    var trans = await _services.Catalogs.GetTransportistasAsync();
+                    Transportista? mt = trans.FirstOrDefault(x => x.Rut.Equals(raw, StringComparison.OrdinalIgnoreCase) || x.Nombre.Equals(raw, StringComparison.OrdinalIgnoreCase))
+                        ?? trans.FirstOrDefault(x => x.Nombre.Contains(raw, StringComparison.OrdinalIgnoreCase));
+                    if (mt is not null) { setCode(mt.Rut); setName(mt.Nombre); box.Text = mt.Nombre; }
+                    else if (raw.Length <= 10) { setCode(raw); setName(raw); }
+                    break;
+                case "CHOFER":
+                    var chofs = await _services.Catalogs.GetChoferesAsync();
+                    Chofer? mch = chofs.FirstOrDefault(x => x.Rut.Equals(raw, StringComparison.OrdinalIgnoreCase) || x.Nombre.Equals(raw, StringComparison.OrdinalIgnoreCase))
+                        ?? chofs.FirstOrDefault(x => x.Nombre.Contains(raw, StringComparison.OrdinalIgnoreCase));
+                    if (mch is not null) { setCode(mch.Rut); setName(mch.Nombre); box.Text = mch.Nombre; }
+                    else if (raw.Length <= 12) { setCode(raw); setName(raw); }
+                    break;
+            }
+            _ticketCanvas.Invalidate();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("TicketViewerDialog.ResolveInlineCatalog", ex.Message);
+        }
     }
 
     public bool Modified { get; private set; }
@@ -526,8 +638,14 @@ public sealed class TicketViewerDialog : Form
     {
         if (_suppressLiveSync) return;
         _workingTicket.TipoPesaje = (TipoPesaje)Math.Clamp(_cmbTipo.SelectedIndex + 1, 1, 3);
-        _workingTicket.Patente = _txtPatente.Text.Trim();
-        _workingTicket.Acoplado = _txtAcoplado.Text.Trim();
+        _workingTicket.Patente = ChileanValidators.NormalizarPatente(_txtPatente.Text);
+        _workingTicket.Acoplado = ChileanValidators.NormalizarPatente(_txtAcoplado.Text);
+        if (string.IsNullOrWhiteSpace(_txtCliente.Text)) _workingTicket.Cliente = string.Empty;
+        if (string.IsNullOrWhiteSpace(_txtProducto.Text)) _workingTicket.Producto = string.Empty;
+        if (string.IsNullOrWhiteSpace(_txtOrigen.Text)) _workingTicket.Origen = string.Empty;
+        if (string.IsNullOrWhiteSpace(_txtDestino.Text)) _workingTicket.Destino = string.Empty;
+        if (string.IsNullOrWhiteSpace(_txtTransp.Text)) _workingTicket.Transportista = string.Empty;
+        if (string.IsNullOrWhiteSpace(_txtChofer.Text)) _workingTicket.Chofer = string.Empty;
         _workingTicket.NombreCliente = _txtCliente.Text.Trim();
         _workingTicket.NombreProducto = _txtProducto.Text.Trim();
         _workingTicket.NombreOrigen = _txtOrigen.Text.Trim();
@@ -710,7 +828,8 @@ public sealed class TicketViewerDialog : Form
             if (showObs)
             {
                 string obs = $"{_workingTicket.Observacion1} {_workingTicket.Observacion2}".Trim();
-                g.DrawString($"Observaciones: {(string.IsNullOrWhiteSpace(obs) ? "-" : obs)}", fSub, textBrush, new RectangleF(pad + 12, ty, w - pad * 2 - 24, 22), clipFmt);
+                using var obsFmt = new StringFormat { Trimming = StringTrimming.EllipsisWord };
+                g.DrawString($"Observaciones: {(string.IsNullOrWhiteSpace(obs) ? "-" : obs)}", fSub, textBrush, new RectangleF(pad + 12, ty, w - pad * 2 - 24, 34), obsFmt);
             }
         }
     }
@@ -905,6 +1024,7 @@ public sealed class TicketViewerDialog : Form
     private static Pesaje CloneTicket(Pesaje p) => new()
     {
         FolioPesaje = p.FolioPesaje,
+        FolioOrigen = p.FolioOrigen,
         Patente = p.Patente,
         Acoplado = p.Acoplado,
         FolioPesajeMop = p.FolioPesajeMop,

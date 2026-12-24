@@ -57,6 +57,8 @@ public sealed class UiSmokeAndAuditTests
                 AppLogger.IsSilentTestHost = true;
                 ApplicationConfiguration.Initialize();
                 Assert.NotNull(IconCatalog.GetCorporateLogo());
+                Assert.Equal("3.0.0", AppVersionInfo.Number);
+                Assert.Equal("v3.0.0", AppVersionInfo.Tag);
 
                 var samplePesaje = new Pesaje
                 {
@@ -79,6 +81,7 @@ public sealed class UiSmokeAndAuditTests
                     new ChangePasswordForm(),
                     new DatabaseConnectionForm(services),
                     new ErrorLogViewerDialog(),
+                    new ManualHelpDialog(),
                     new AcercaForm(services),
                     new ManualWeightDialog(10000),
                     new FolioTicketDialog(),
@@ -90,7 +93,6 @@ public sealed class UiSmokeAndAuditTests
                     new TicketViewerDialog(services, samplePesaje),
                     new TicketEditorDialog(services, TicketEditorMode.CreateNew),
                     new SplitTicketDialog(services, samplePesaje),
-                    new ModPesajeDialog(services, samplePesaje),
                     new ClientesForm(services),
                     new CamionesForm(services),
                     new ProductosForm(services),
@@ -101,6 +103,7 @@ public sealed class UiSmokeAndAuditTests
                     new PesajeMopForm(services),
                     new CatalogLookupDialog<Camion>("Buscar Camión", [], c => c.Patente, ("Patente", c => c.Patente, 100)),
                     new MainShellForm(services),
+                    new InicioWorkspaceControl(services, _ => { }, () => Task.CompletedTask, () => Task.CompletedTask, () => Task.CompletedTask),
                     new PesajeWorkspaceControl(services),
                     new GestionPesajesControl(services),
                     new ReportsWorkspaceControl(services)
@@ -136,14 +139,25 @@ public sealed class UiSmokeAndAuditTests
                         AuditControlTree(root);
                         if (root is MainShellForm msLoaded)
                         {
+                            MenuStrip? menu = msLoaded.MainMenuStrip;
+                            Assert.NotNull(menu);
+                            Assert.Equal(6, menu.Items.Count);
+                            Assert.Equal(new string[] { "Inicio", "Pesaje", "Informes", "Administración", "Configuración", "Ayuda" },
+                                menu.Items.Cast<ToolStripItem>().Select(i => i.Text ?? string.Empty).ToArray());
+
                             TabControl? tabs = msLoaded.Controls.OfType<TabControl>().FirstOrDefault();
                             Assert.NotNull(tabs);
+                            Assert.Equal(4, tabs.TabPages.Count);
                             for (int t = 0; t < tabs.TabPages.Count; t++)
                             {
                                 tabs.SelectedIndex = t;
                                 Application.DoEvents();
                                 AuditControlTree(tabs.TabPages[t]);
                             }
+
+                            msLoaded.Size = new Size(1920, 1080);
+                            Application.DoEvents();
+                            AuditControlTree(msLoaded);
                         }
                     }
                 }

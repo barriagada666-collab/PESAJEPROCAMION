@@ -140,11 +140,10 @@ public static class UniversalContextMenuService
                 IconTint = AppTheme.AccentDanger,
                 Group = 90,
                 IsVisible = _ => grid.Rows.Count > 0,
-                ExecuteAsync = _ =>
+                ExecuteAsync = async _ =>
                 {
                     StandardTableReport rep = ExtractGridReport(grid, baseTitle, exportSubtitleProvider?.Invoke() ?? string.Empty, sheetName);
-                    ExportReportToPdfInteractive(grid, rep);
-                    return Task.CompletedTask;
+                    await ExportReportToPdfInteractiveAsync(grid, rep);
                 }
             });
             specs.Add(new ContextActionSpec
@@ -154,11 +153,10 @@ public static class UniversalContextMenuService
                 IconTint = AppTheme.AccentEmerald,
                 Group = 90,
                 IsVisible = _ => grid.Rows.Count > 0,
-                ExecuteAsync = _ =>
+                ExecuteAsync = async _ =>
                 {
                     StandardTableReport rep = ExtractGridReport(grid, baseTitle, exportSubtitleProvider?.Invoke() ?? string.Empty, sheetName);
-                    ExportReportToXlsxInteractive(grid, rep);
-                    return Task.CompletedTask;
+                    await ExportReportToXlsxInteractiveAsync(grid, rep);
                 }
             });
             specs.Add(new ContextActionSpec
@@ -168,11 +166,10 @@ public static class UniversalContextMenuService
                 IconTint = AppTheme.TextPrimary,
                 Group = 90,
                 IsVisible = _ => grid.Rows.Count > 0,
-                ExecuteAsync = _ =>
+                ExecuteAsync = async _ =>
                 {
                     StandardTableReport rep = ExtractGridReport(grid, baseTitle, exportSubtitleProvider?.Invoke() ?? string.Empty, sheetName);
-                    ExportReportToCsvInteractive(grid, rep);
-                    return Task.CompletedTask;
+                    await ExportReportToCsvInteractiveAsync(grid, rep);
                 }
             });
         }
@@ -360,6 +357,13 @@ public static class UniversalContextMenuService
         };
     }
 
+    public static Task ExportReportToPdfInteractiveAsync(IWin32Window owner, StandardTableReport report, string? defaultFileName = null)
+        => ExportInteractiveCoreAsync(owner, "Documento PDF|*.pdf", defaultFileName ?? $"{SanitizeFilePart(report.SheetName)}_{DateTime.Today:yyyyMMdd}.pdf",
+            path => DataExporter.ExportStandardReportToPdf(path, report),
+            path => $"Informe PDF exportado correctamente:\r\n{path}",
+            "Exportar PDF",
+            "ExportPDF");
+
     public static void ExportReportToPdfInteractive(IWin32Window owner, StandardTableReport report, string? defaultFileName = null)
     {
         try
@@ -379,6 +383,13 @@ public static class UniversalContextMenuService
             MessageBox.Show(owner, $"Error exportando a PDF:\r\n{ex.Message}", "Error PDF", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
+
+    public static Task ExportReportToXlsxInteractiveAsync(IWin32Window owner, StandardTableReport report, string? defaultFileName = null)
+        => ExportInteractiveCoreAsync(owner, "Excel OpenXML|*.xlsx", defaultFileName ?? $"{SanitizeFilePart(report.SheetName)}_{DateTime.Today:yyyyMMdd}.xlsx",
+            path => DataExporter.ExportStandardReportToXlsx(path, report),
+            path => $"Informe Excel (.xlsx) exportado correctamente:\r\n{path}",
+            "Exportar Excel",
+            "ExportXLSX");
 
     public static void ExportReportToXlsxInteractive(IWin32Window owner, StandardTableReport report, string? defaultFileName = null)
     {
@@ -400,6 +411,13 @@ public static class UniversalContextMenuService
         }
     }
 
+    public static Task ExportReportToCsvInteractiveAsync(IWin32Window owner, StandardTableReport report, string? defaultFileName = null)
+        => ExportInteractiveCoreAsync(owner, "CSV UTF-8|*.csv", defaultFileName ?? $"{SanitizeFilePart(report.SheetName)}_{DateTime.Today:yyyyMMdd}.csv",
+            path => ExportStandardReportToCsvFile(path, report),
+            path => $"Informe CSV exportado correctamente:\r\n{path}",
+            "Exportar CSV",
+            "ExportCSV");
+
     public static void ExportReportToCsvInteractive(IWin32Window owner, StandardTableReport report, string? defaultFileName = null)
     {
         try
@@ -410,14 +428,72 @@ public static class UniversalContextMenuService
                 FileName = defaultFileName ?? $"{SanitizeFilePart(report.SheetName)}_{DateTime.Today:yyyyMMdd}.csv"
             };
             if (sfd.ShowDialog(owner) != DialogResult.OK) return;
-            var strRows = report.Rows.Select(r => (IReadOnlyList<string?>)r.Select(v => Convert.ToString(v, CultureInfo.InvariantCulture)).ToList()).ToList();
-            DataExporter.ExportToCsv(sfd.FileName, report.Headers, strRows);
+            ExportStandardReportToCsvFile(sfd.FileName, report);
             MessageBox.Show(owner, $"Informe CSV exportado correctamente:\r\n{sfd.FileName}", "Exportar CSV", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
             AppLogger.Error("ExportCSV", $"Error exportando CSV interactivo: {ex.Message}", ex);
             MessageBox.Show(owner, $"Error exportando a CSV:\r\n{ex.Message}", "Error CSV", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static void ExportStandardReportToCsvFile(string filePath, StandardTableReport report)
+    {
+        var csvRows = new List<IReadOnlyList<string?>>(report.Rows.Count + (report.TotalsRow is null ? 0 : 1));
+        foreach (IReadOnlyList<object?> row in report.Rows)
+        {
+            var cells = new string?[report.Headers.Count];
+            for (int c = 0; c < report.Headers.Count; c++)
+            {
+                object? val = c < row.Count ? row[c] : null;
+                cells[c] = report.FolioColumnIndex == c && val is int fol
+                    ? fol.ToString("D6", CultureInfo.InvariantCulture)
+                    : Convert.ToString(val, CultureInfo.InvariantCulture);
+            }
+            csvRows.Add(cells);
+        }
+        if (report.TotalsRow is not null)
+        {
+            var tCells = new string?[report.Headers.Count];
+            for (int c = 0; c < report.Headers.Count; c++)
+            {
+                object? val = c < report.TotalsRow.Count ? report.TotalsRow[c] : null;
+                tCells[c] = Convert.ToString(val, CultureInfo.InvariantCulture);
+            }
+            csvRows.Add(tCells);
+        }
+        DataExporter.ExportToCsv(filePath, report.Headers, csvRows);
+    }
+
+    private static async Task ExportInteractiveCoreAsync(
+        IWin32Window owner,
+        string filter,
+        string fileName,
+        Action<string> exportAction,
+        Func<string, string> successMessageFactory,
+        string dialogTitle,
+        string logTag)
+    {
+        Control? ctl = owner as Control;
+        try
+        {
+            using var sfd = new SaveFileDialog { Filter = filter, FileName = fileName };
+            if (sfd.ShowDialog(owner) != DialogResult.OK) return;
+
+            string path = sfd.FileName;
+            if (ctl is not null) ctl.UseWaitCursor = true;
+            await Task.Run(() => exportAction(path)).ConfigureAwait(true);
+            MessageBox.Show(owner, successMessageFactory(path), dialogTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error(logTag, $"Error exportando archivo '{dialogTitle}': {ex.Message}", ex);
+            MessageBox.Show(owner, $"Error en {dialogTitle}:\r\n{ex.Message}", dialogTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (ctl is not null && !ctl.IsDisposed) ctl.UseWaitCursor = false;
         }
     }
 
