@@ -30,24 +30,55 @@ jobs:
       run: dotnet restore PesajeProCamion.sln
 
     - name: Build solution (${{ matrix.configuration }})
-      run: dotnet build PesajeProCamion.sln --configuration ${{ matrix.configuration }} --no-restore
+      run: dotnet build PesajeProCamion.sln --configuration ${{ matrix.configuration }} --no-restore -p:TreatWarningsAsErrors=true
 
     - name: Run automated portable, unit, stress, and UI tests (excluding local Firebird/GDB server fixture tests)
       run: >
         dotnet test PesajeProCamion.sln
         --configuration ${{ matrix.configuration }}
         --no-build
-        --filter "Requires!=LocalFixture&FullyQualifiedName!~Ods9BinaryReader_ReadsAllTablesFromRealLegacyDatabase&FullyQualifiedName!~Ods9Migrator_MigratesAndCleansAllDataIntoRealFirebird25&FullyQualifiedName!~FirebirdMigratedDatabase_ConcurrentQueriesAndBatchInserts_StayFastAndLeakFree"
+        --logger "trx;LogFileName=test-results-${{ matrix.configuration }}.trx"
+        --results-directory TestResults
+        --filter "Requires!=LocalFixture&FullyQualifiedName!~Ods9BinaryReader_ReadsAllTablesFromRealLegacyDatabase&FullyQualifiedName!~Ods9Migrator_MigratesAndCleansAllDataIntoRealFirebird25&FullyQualifiedName!~FirebirdMigratedDatabase_ConcurrentQueriesAndBatchInserts_StayFastAndLeakFree&FullyQualifiedName!~RemoteNetworkUncDatabase_ResolvesAndQueriesSafelyInReadOnlyMode"
 
-    - name: Publish portable self-contained win-x64 (Release)
+    - name: Upload test results (${{ matrix.configuration }})
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-results-${{ matrix.configuration }}
+        path: TestResults/*.trx
+
+    - name: Publish portable self-contained win-x64 & Inno Setup installer (Release)
       if: matrix.configuration == 'Release'
+      shell: pwsh
       run: |
-        dotnet publish src/PesajeProCamion.App/PesajeProCamion.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/portable-win-x64
+        dotnet publish src/PesajeProCamion.App/PesajeProCamion.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish/portable-win-x64
         Set-Content -Path publish/portable-win-x64/portable.flag -Value "PesajeProCamion Portable Mode"
+        New-Item -ItemType Directory -Path installer/Output -Force | Out-Null
+        Compress-Archive -Path publish/portable-win-x64/* -DestinationPath installer/Output/PesajeProCamion_Portable_v3.0.0_win-x64.zip -Force
 
-    - name: Upload portable build artifact
+        dotnet publish src/PesajeProCamion.App/PesajeProCamion.App.csproj -c Release -r win-x64 --self-contained true -o publish/win-x64
+        $iscc = @(
+          "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
+          "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+          "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $iscc) {
+          choco install innosetup -y --no-progress
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+        }
+        if (-not $iscc) { throw "Inno Setup ISCC.exe no encontrado." }
+        & $iscc installer/PesajeProCamion.iss
+
+    - name: Upload portable & installer artifacts
       if: matrix.configuration == 'Release'
       uses: actions/upload-artifact@v4
       with:
-        name: PesajeProCamion-Portable-win-x64
-        path: publish/portable-win-x64
+        name: PesajeProCamion-v3.0.0-win-x64-Artifacts
+        path: |
+          publish/portable-win-x64
+          installer/Output/*.exe
+          installer/Output/*.zip

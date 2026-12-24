@@ -540,9 +540,15 @@ public sealed class UsuariosForm : Form
         _editing ??= new Usuario();
         string pw1 = _txtPassword.Text;
         string pw2 = _txtPasswordConfirm.Text;
-        if (_editing.Id == 0 && string.IsNullOrWhiteSpace(pw1))
+        string trimmedPw = pw1.Trim();
+        if (_editing.Id == 0 && trimmedPw.Length < 6)
         {
-            MessageBox.Show(this, "Debe asignar una contraseña inicial para el nuevo usuario.", "Validación", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, "La contraseña inicial del nuevo usuario debe tener al menos 6 caracteres.", "Validación", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (pw1.Length > 0 && trimmedPw.Length < 6)
+        {
+            MessageBox.Show(this, "La nueva contraseña debe tener al menos 6 caracteres.", "Validación", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         if (!string.IsNullOrEmpty(pw1) && !string.Equals(pw1, pw2, StringComparison.Ordinal))

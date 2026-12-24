@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Drawing.Printing;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -70,6 +71,38 @@ public sealed class HardwareAndExportTests
         string mopTxt = TicketPrinterService.BuildRawMopBoletoText(mop, basc, "TRANS", "CHOFER");
         Assert.Contains("CONTROL CAMINERO M.O.P.", mopTxt, StringComparison.Ordinal);
         Assert.DoesNotContain("CAMIMERO", mopTxt, StringComparison.Ordinal);
+
+        // Verificar que CreateStandardReportDocument reinicia contadores en BeginPrint (preview -> imprimir real no imprime en blanco)
+        var rep = new StandardTableReport
+        {
+            Title = "INFORME PRUEBA",
+            Subtitle = "Subtitulo",
+            SheetName = "Prueba",
+            Kpis = [("Total", "2")],
+            Headers = ["Folio", "Patente", "Neto"],
+            Rows = [[1, "ABCD12", 15000], [2, "EFGH34", 18000]],
+            TotalsRow = ["TOTAL", "", 33000],
+            FolioColumnIndex = 0,
+            Landscape = true
+        };
+        using PrintDocument doc = TicketPrinterService.CreateStandardReportDocument(rep);
+        var ctrl1 = new PreviewPrintController();
+        doc.PrintController = ctrl1;
+        doc.Print();
+        PreviewPageInfo[] previewPages = ctrl1.GetPreviewPageInfo();
+        Assert.NotEmpty(previewPages);
+
+        var ctrl2 = new PreviewPrintController();
+        doc.PrintController = ctrl2;
+        doc.Print();
+        PreviewPageInfo[] printPages = ctrl2.GetPreviewPageInfo();
+        Assert.Equal(previewPages.Length, printPages.Length);
+
+        using PrintDocument mopDoc = TicketPrinterService.CreateMopBoletoDocument(mop, basc, "TRANS", "CHOFER");
+        var mopCtrl = new PreviewPrintController();
+        mopDoc.PrintController = mopCtrl;
+        mopDoc.Print();
+        Assert.Single(mopCtrl.GetPreviewPageInfo());
     }
 
     [Fact]
@@ -177,11 +210,25 @@ public sealed class HardwareAndExportTests
             DataExporter.ExportAnalyticsWorkbookToXlsx(multiXlsx, filter, analytics, rows);
             using (ZipArchive zip = ZipFile.OpenRead(multiXlsx))
             {
-                for (int s = 1; s <= 6; s++)
+                for (int s = 1; s <= 9; s++)
                 {
                     Assert.NotNull(zip.GetEntry($"xl/worksheets/sheet{s}.xml"));
                 }
             }
+
+            // Verificar orientación Portrait en PDF estándar cuando Landscape = false
+            string portraitPdf = Path.Combine(tmpDir, "informe_portrait.pdf");
+            DataExporter.ExportStandardReportToPdf(portraitPdf, new StandardTableReport
+            {
+                Title = "PORTRAIT CHECK",
+                Headers = ["Folio", "Patente", "Neto"],
+                Rows = [[1, "ABCD12", 12000]],
+                TotalsRow = ["TOTAL", "", 12000],
+                FolioColumnIndex = 0,
+                Landscape = false
+            });
+            string portPdfBytes = File.ReadAllText(portraitPdf, Encoding.ASCII);
+            Assert.Contains("/MediaBox [0 0 595 842]", portPdfBytes, StringComparison.Ordinal);
 
             string ticketPdf = Path.Combine(tmpDir, "ticket_1001.pdf");
             var vis = new TicketFieldVisibility
@@ -312,7 +359,8 @@ public sealed class HardwareAndExportTests
                 new InvalidOperationException("PAT ghp_1234567890abcdef no autorizado"));
             Assert.StartsWith("OP-", corr, StringComparison.Ordinal);
 
-            AppLogEntry top = AppLogger.GetEntries()[0];
+            AppLogEntry? top = AppLogger.GetEntries().FirstOrDefault(e => e.CorrelationId == corr);
+            Assert.NotNull(top);
             Assert.Equal(AppLogLevel.Critical, top.Level);
             Assert.Equal(corr, top.CorrelationId);
             Assert.DoesNotContain("supersecret", top.Message, StringComparison.OrdinalIgnoreCase);
@@ -326,7 +374,8 @@ public sealed class HardwareAndExportTests
             {
                 AppLogger.ErrorDetail("LoopTest", "Timeout repetido", "Socket error 10060");
             }
-            AppLogEntry dedup = AppLogger.GetEntries()[0];
+            AppLogEntry? dedup = AppLogger.GetEntries().FirstOrDefault(e => e.Source == "LoopTest");
+            Assert.NotNull(dedup);
             Assert.Equal("Timeout repetido", dedup.Message);
             Assert.Equal(4, dedup.RepeatCount);
 

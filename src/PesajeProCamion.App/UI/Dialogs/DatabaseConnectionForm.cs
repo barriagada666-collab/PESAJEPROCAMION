@@ -36,14 +36,25 @@ public sealed class DatabaseConnectionForm : Form
     private readonly Button _btnApply = new();
     private readonly Button _btnSave = new();
 
+    private readonly bool _allowDestructiveMaintenance;
     private DatabaseSettings? _lastVerifiedSettings;
     private bool _appliedAnyChange;
 
-    public DatabaseConnectionForm(AppServices services)
+    public DatabaseConnectionForm(AppServices services, bool requireAdminForMaintenance = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
+        bool isAdminSession = services.UsuarioActual is not null &&
+            Domain.Security.PermissionService.EstaAutorizado(services.UsuarioActual, Domain.Security.AccionAutorizacion.ConfigurarInstalacion);
+        _allowDestructiveMaintenance = !requireAdminForMaintenance || isAdminSession;
         InitializeUi();
+        if (!_allowDestructiveMaintenance)
+        {
+            _btnMigrate.Enabled = false;
+            _btnInit.Enabled = false;
+            _tt.SetToolTip(_btnMigrate, "Inicie sesión como Administrador para crear o migrar bases de datos cuando ya existe una BD activa.");
+            _tt.SetToolTip(_btnInit, "Inicie sesión como Administrador para inicializar nuevas bases.");
+        }
     }
 
     protected override void Dispose(bool disposing)
@@ -484,7 +495,7 @@ public sealed class DatabaseConnectionForm : Form
             _lastVerifiedSettings = s;
             _lblConnBanner.BackColor = AppTheme.AccentEmerald;
             _lblConnBanner.Text = $"Base Firebird inicializada correctamente en {s.DatabasePath}";
-            _txtLog.Text = $"Base Firebird creada/verificada en {s.DatabasePath}.\r\nUsuario administrador inicial: ADMINISTRADOR / clave: ADMIN";
+            _txtLog.Text = $"Base Firebird creada/verificada en {s.DatabasePath}.\r\nCuenta administradora habilitada para primer acceso (actualice la clave al ingresar).";
         }
         catch (Exception ex)
         {

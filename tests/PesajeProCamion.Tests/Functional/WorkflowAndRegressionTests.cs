@@ -286,6 +286,8 @@ public sealed class WorkflowAndRegressionTests
             Assert.Equal(4, pNewAfter.Neto);
             Assert.Equal("DIV100", pNewAfter.Patente);
             Assert.Equal(TipoPesaje.Despacho, pNewAfter.TipoPesaje);
+            Assert.Equal(0, pOrigAfter.FolioOrigen);
+            Assert.Equal(splitRes.OriginalFolio, pNewAfter.FolioOrigen);
         }
         finally
         {
@@ -678,6 +680,296 @@ public sealed class WorkflowAndRegressionTests
             });
             HardwareSetup savedHw = await catalogs.GetHardwareSetupAsync("BASCULA_EXTENDIDA"[..caps.HwDeviceMaxLength]);
             Assert.Equal(3, savedHw.ComNumber);
+        }
+        finally
+        {
+            FirebirdSql.Data.FirebirdClient.FbConnection.ClearAllPools();
+            if (File.Exists(fdbPath)) File.Delete(fdbPath);
+        }
+    }
+
+    [Fact]
+    [Trait("Requires", "LocalFixture")]
+    public async Task P1_MopSeeds_ConcurrentFolios_SplitValidation_And_ToggleAnular_WorkCleanly()
+    {
+        string fdbPath = Path.Combine(Path.GetTempPath(), $"wm_p1_audit_{Guid.NewGuid():N}.fdb");
+        var settings = new DatabaseSettings { DataSource = "localhost", Port = 3050, DatabasePath = fdbPath };
+        try
+        {
+            await FirebirdSchemaManager.EnsureDatabaseInitializedAsync(settings);
+            var db = new DatabaseSessionFactory(settings);
+            var catalogs = new CatalogRepository(db);
+            var security = new SecurityRepository(db);
+            var weighing = new WeighingRepository(db);
+            var mopRepo = new MopRepository(db);
+
+            Usuario? admin = await security.AuthenticateByLoginAsync(null, "barriagada", "Cambias0", 2);
+            Assert.NotNull(admin);
+
+            // 1. Verificar siembra normativa MOP y DBTCARGA en BD nueva
+            var (camiones, tandems, ejes, largos) = await mopRepo.GetNormativaCompletaAsync();
+            Assert.Equal(64, camiones.Count);
+            Assert.Equal(13, tandems.Count); // 1..12 D.S. 158 + 13 RS>=315mm D.S. 181
+            Assert.Equal(29, ejes.Count);
+            Assert.Equal(3, largos.Count);
+            Assert.Equal(11, (await catalogs.GetTiposCargaAsync()).Count);
+
+            // 2. Guardia contra patente duplicada en tránsito
+            int tr1 = await weighing.RegistrarIngresoTransitoAsync(new RegistroTransito
+            {
+                Patente = "TRDU99",
+                FechaIngreso = DateTime.Today,
+                HoraIngreso = "08:00",
+                Bruto = 15000,
+                UsuarioIngreso = admin.Id
+            });
+            Assert.True(tr1 > 0);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => weighing.RegistrarIngresoTransitoAsync(new RegistroTransito
+            {
+                Patente = "TRDU99",
+                FechaIngreso = DateTime.Today,
+                HoraIngreso = "08:05",
+                Bruto = 16000,
+                UsuarioIngreso = admin.Id
+            }));
+
+            // 3. Asignación concurrente de folios sin colisiones ni errores
+            Task<int>[] concurrentTasks = Enumerable.Range(0, 6)
+                .Select(i => weighing.CreateManualTicketAsync(new Pesaje
+                {
+                    Patente = $"CC100{i}",
+                    Bruto = 28000,
+                    Tara = 12000,
+                    FechaIngreso = DateTime.Today,
+                    HoraIngreso = "09:00",
+                    FechaSalida = DateTime.Today,
+                    HoraSalida = "09:15"
+                }, crearEnProceso: false, admin.Id))
+                .ToArray();
+            int[] concurrentFolios = await Task.WhenAll(concurrentTasks);
+            Assert.Equal(6, concurrentFolios.Distinct().Count());
+
+            // 4. Validación |Bruto - Tara| != Neto en división + conservación total de Fardos sin duplicación
+            int fSrc = await weighing.CreateManualTicketAsync(new Pesaje
+            {
+                Patente = "FAR77",
+                Bruto = 30000,
+                Tara = 15000,
+                Fardos = 50,
+                FechaIngreso = DateTime.Today,
+                HoraIngreso = "10:00",
+                FechaSalida = DateTime.Today,
+                HoraSalida = "10:20"
+            }, crearEnProceso: false, admin.Id);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => weighing.SplitTicketAsync(new TicketSplitRequest
+            {
+                OriginalFolio = fSrc,
+                BrutoParte1 = 29000,
+                TaraParte1 = 15000,
+                NetoParte1 = 9000, // inconsistente: |29000 - 15000| = 14000 != 9000
+                BrutoParte2 = 21000,
+                TaraParte2 = 15000,
+                NetoParte2 = 6000
+            }, admin.Id));
+
+            TicketSplitResult splitOk = await weighing.SplitTicketAsync(new TicketSplitRequest
+            {
+                OriginalFolio = fSrc,
+                BrutoParte1 = 24000,
+                TaraParte1 = 15000,
+                NetoParte1 = 9000,
+                BrutoParte2 = 21000,
+                TaraParte2 = 15000,
+                NetoParte2 = 6000,
+                FardosParte1 = 30,
+                FardosParte2 = 20
+            }, admin.Id);
+            Pesaje? s1 = await weighing.GetPesajePorFolioAsync(splitOk.OriginalFolio);
+            Pesaje? s2 = await weighing.GetPesajePorFolioAsync(splitOk.NewFolio);
+            Assert.NotNull(s1);
+            Assert.NotNull(s2);
+            Assert.Equal(30, s1.Fardos);
+            Assert.Equal(20, s2.Fardos);
+            Assert.Equal(fSrc, s2.FolioOrigen);
+
+            // 5. ToggleAnularPesajeAsync actualiza USUAMOD correctamente también al reactivar
+            await weighing.ToggleAnularPesajeAsync(fSrc, admin.Id);
+            Pesaje? anulado = await weighing.GetPesajePorFolioAsync(fSrc);
+            Assert.NotNull(anulado);
+            Assert.True(anulado.Anulado);
+            Assert.Equal(admin.Id, anulado.UsuarioModificacion);
+            Assert.Equal(admin.Id, anulado.UsuarioEliminacion);
+
+            await weighing.ToggleAnularPesajeAsync(fSrc, admin.Id);
+            Pesaje? reactivado = await weighing.GetPesajePorFolioAsync(fSrc);
+            Assert.NotNull(reactivado);
+            Assert.False(reactivado.Anulado);
+            Assert.Equal(admin.Id, reactivado.UsuarioModificacion);
+            Assert.Equal((short)0, reactivado.UsuarioEliminacion);
+
+            // 6. CompletarPesajeAsync con FolioPesajeMop vincula DBMOPPJES.FLPESAJE
+            int flMop = await mopRepo.SavePesajeMopAsync(new PesajeMop
+            {
+                Patente = "TRDU99",
+                Fecha = DateTime.Today,
+                Hora = "08:02",
+                TipoMop = 510,
+                Largo = 18,
+                Bruto = 42000,
+                Maximo = 45000,
+                Sobrepeso = 0,
+                Estado = EstadoNormaMop.DentroDeNorma,
+                UsuarioId = admin.Id
+            });
+            int completed = await weighing.CompletarPesajeAsync(new Pesaje
+            {
+                FolioPesaje = tr1,
+                Patente = "TRDU99",
+                FolioPesajeMop = flMop,
+                Bruto = 42000,
+                Tara = 15000,
+                FechaIngreso = DateTime.Today,
+                HoraIngreso = "08:00",
+                FechaSalida = DateTime.Today,
+                HoraSalida = "08:20",
+                UsuarioIngreso = admin.Id,
+                UsuarioSalida = admin.Id
+            });
+            List<PesajeMop> mops = await mopRepo.GetPesajesMopAsync(DateTime.Today, DateTime.Today);
+            PesajeMop? mopSaved = mops.FirstOrDefault(m => m.FolioMop == flMop);
+            Assert.NotNull(mopSaved);
+            Assert.Equal(completed, mopSaved.FolioPesaje);
+
+            // 7. P2 Consistencia SQL turnos y CountTransitoAsync vs AnalyticsCalculator
+            Assert.Equal(0, await weighing.CountTransitoAsync());
+            List<ResumenTurno> turnos = await weighing.GetTonelajePorTurnoAsync(DateTime.Today, DateTime.Today);
+            List<Pesaje> allToday = await weighing.QueryPesajesAsync(DateTime.Today, DateTime.Today, incluirAnulados: false);
+            var biToday = Domain.Services.AnalyticsCalculator.FilterAndAnalyze(allToday);
+            Assert.Equal(biToday.Kpis.TotalNetoKg, turnos.Sum(t => (long)t.TotalNetoKg));
+            Assert.Equal(biToday.Kpis.TotalTaraKg, turnos.Sum(t => (long)t.TotalTaraKg));
+        }
+        finally
+        {
+            FirebirdSql.Data.FirebirdClient.FbConnection.ClearAllPools();
+            if (File.Exists(fdbPath)) File.Delete(fdbPath);
+        }
+    }
+
+    [Fact]
+    [Trait("Requires", "LocalFixture")]
+    public async Task P3_P4_CatalogLifecycle_ConfigLimits_DirectRbac_And_PasswordSecurity_WorkCleanly()
+    {
+        string fdbPath = Path.Combine(Path.GetTempPath(), $"wm_p3_p4_audit_{Guid.NewGuid():N}.fdb");
+        var settings = new DatabaseSettings { DataSource = "localhost", Port = 3050, DatabasePath = fdbPath };
+        try
+        {
+            await FirebirdSchemaManager.EnsureDatabaseInitializedAsync(settings);
+            var db = new DatabaseSessionFactory(settings);
+            var catalogs = new CatalogRepository(db);
+            var security = new SecurityRepository(db);
+            var weighing = new WeighingRepository(db);
+
+            Usuario? admin = await security.AuthenticateByLoginAsync(null, "barriagada", "Cambias0", 2);
+            Assert.NotNull(admin);
+
+            // 1. SaveConfigAsync persiste VLimit y VDelta correctamente
+            ConfiguracionSistema cfg = await catalogs.GetConfigAsync();
+            cfg.VLimit = 7;
+            cfg.VDelta = 25;
+            await catalogs.SaveConfigAsync(cfg, admin.Id);
+            ConfiguracionSistema reloadedCfg = await catalogs.GetConfigAsync();
+            Assert.Equal(7, reloadedCfg.VLimit);
+            Assert.Equal(25, reloadedCfg.VDelta);
+
+            // 2. Ciclo de vida de catálogos: ACTIVO, historial de uso, bloqueo de borrado con tickets y soloActivos
+            await catalogs.SaveClienteAsync(new Cliente { Rut = "77111222", Digito = "7", Nombre = "CLIENTE P3 HISTORIA" }, admin.Id);
+            await catalogs.SaveClienteAsync(new Cliente { Rut = "77333444", Digito = "K", Nombre = "CLIENTE P3 SIN USO" }, admin.Id);
+            Assert.Contains(await catalogs.GetClientesAsync(soloActivos: true), c => c.Rut == "77111222");
+
+            int folioHist = await weighing.CreateManualTicketAsync(new Pesaje
+            {
+                Patente = "P3HV99",
+                Cliente = "77111222",
+                Bruto = 25000,
+                Tara = 10000,
+                FechaIngreso = DateTime.Today,
+                HoraIngreso = "10:00",
+                FechaSalida = DateTime.Today,
+                HoraSalida = "10:15"
+            }, crearEnProceso: false, admin.Id);
+
+            Assert.True(await catalogs.GetCatalogUsageCountAsync("CLIENTE", "77111222") >= 1);
+            List<CatalogUsageEntry> history = await catalogs.GetCatalogUsageHistoryAsync("CLIENTE", "77111222", 20);
+            Assert.Contains(history, h => h.Folio == folioHist && h.Patente == "P3HV99");
+
+            // Borrado físico bloqueado cuando existen pesajes históricos
+            await Assert.ThrowsAsync<InvalidOperationException>(() => catalogs.DeleteClienteAsync("77111222", admin.Id));
+
+            // Desactivar preserva historial y consulta de ticket, pero oculta en soloActivos: true
+            await catalogs.SetCatalogActivoAsync("CLIENTE", "77111222", false, admin.Id);
+            Assert.DoesNotContain(await catalogs.GetClientesAsync(soloActivos: true), c => c.Rut == "77111222");
+            Assert.Contains(await catalogs.GetClientesAsync(soloActivos: false), c => c.Rut == "77111222" && !c.Activo);
+            Pesaje? ticketConInactivo = await weighing.GetPesajePorFolioAsync(folioHist);
+            Assert.NotNull(ticketConInactivo);
+            Assert.Equal("CLIENTE P3 HISTORIA", ticketConInactivo.NombreCliente);
+
+            // Registro sin historial sí permite eliminación física
+            await catalogs.DeleteClienteAsync("77333444", admin.Id);
+            Assert.DoesNotContain(await catalogs.GetClientesAsync(soloActivos: false), c => c.Rut == "77333444");
+
+            // 3. P4 Política de contraseñas: no se permite usuario nuevo vacío ni < 6 caracteres
+            await Assert.ThrowsAsync<InvalidOperationException>(() => security.SaveUsuarioAsync(new Usuario
+            {
+                Nombre = "WEAK_EMPTY",
+                Perfil = PerfilOperacion.OperacionPesaje,
+                Activo = true
+            }, null, admin.Id));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => security.SaveUsuarioAsync(new Usuario
+            {
+                Nombre = "WEAK_SHORT",
+                Perfil = PerfilOperacion.OperacionPesaje,
+                Activo = true
+            }, "123", admin.Id));
+
+            // 4. P4 RBAC en capa de datos: usuario Consulta no puede escribir ni administrar llamando directamente repositorios
+            short consultaId = await security.SaveUsuarioAsync(new Usuario
+            {
+                Nombre = "CONSULTOR_RBAC",
+                Cargo = "AUDITOR EXTERNO",
+                Perfil = PerfilOperacion.Consulta,
+                PuedeAgregar = false,
+                PuedeModificar = false,
+                PuedeEliminar = false,
+                PuedeImprimir = true,
+                SupervisorSistema = false,
+                IngresoPesaje = false,
+                IngresoGestion = true,
+                Activo = true
+            }, "ClaveSegura2026!", admin.Id);
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => weighing.CreateManualTicketAsync(new Pesaje
+            {
+                Patente = "NOAUTH",
+                Bruto = 20000,
+                Tara = 10000
+            }, crearEnProceso: false, consultaId));
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => catalogs.SaveClienteAsync(new Cliente
+            {
+                Rut = "77999888",
+                Digito = "5",
+                Nombre = "NO PERMITIDO"
+            }, consultaId));
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => catalogs.SaveConfigAsync(reloadedCfg, consultaId));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => security.DeleteUsuarioAsync(admin.Id, consultaId));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => security.SaveUsuarioAsync(new Usuario
+            {
+                Nombre = "ESCALADO",
+                Perfil = PerfilOperacion.Administracion,
+                Activo = true
+            }, "ClaveSegura2026!", consultaId));
         }
         finally
         {

@@ -56,6 +56,13 @@ public sealed class WeighingRepository
         _db = db;
     }
 
+    public async Task<int> CountTransitoAsync(CancellationToken ct = default)
+    {
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand("SELECT COUNT(*) FROM DBTRANSITO", conn);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+    }
+
     public async Task<List<RegistroTransito>> GetTransitoAsync(CancellationToken ct = default)
     {
         var list = new List<RegistroTransito>();
@@ -137,10 +144,36 @@ public sealed class WeighingRepository
         ArgumentNullException.ThrowIfNull(tr);
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         string pat = ChileanValidators.NormalizarPatente(tr.Patente);
+        if (!ChileanValidators.EsPatenteValida(pat))
+        {
+            throw new InvalidOperationException("La patente ingresada no es válida (4 a 8 caracteres).");
+        }
+
+        int initialFolio = tr.FolioPesaje;
         return await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
-            if (tr.FolioPesaje <= 0)
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, tr.UsuarioIngreso, Domain.Security.AccionAutorizacion.IngresarPesaje, ct).ConfigureAwait(false);
+            tr.FolioPesaje = initialFolio;
+            if (tr.FolioPesaje > 0)
             {
+                FolioAvailabilityResult avail = await CheckFolioAvailabilityInternalAsync(
+                    conn, tx, caps, tr.FolioPesaje, ignoreTransitoFolio: tr.FolioPesaje, ignorePesajeFolio: null, ct).ConfigureAwait(false);
+                if (!avail.Disponible)
+                {
+                    throw new InvalidOperationException(avail.Mensaje);
+                }
+                await AdvanceFolioPointersIfNeededAsync(conn, tx, caps, tr.FolioPesaje, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await using var dupPat = new FbCommand("SELECT FIRST 1 FLPESAJE FROM DBTRANSITO WHERE UPPER(TRIM(PATENTE)) = @PAT", conn, tx);
+                AddParam(dupPat, "@PAT", pat);
+                object? existingTr = await dupPat.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                if (existingTr is not null and not DBNull)
+                {
+                    int exFol = Convert.ToInt32(existingTr, CultureInfo.InvariantCulture);
+                    throw new InvalidOperationException($"La patente {pat} ya se encuentra EN PROCESO en tránsito (Folio N° {exFol:D6}). Recupere o complete ese ticket primero.");
+                }
                 tr.FolioPesaje = await AllocateNextPesajeFolioAsync(conn, tx, caps, ct).ConfigureAwait(false);
             }
 
@@ -168,7 +201,7 @@ public sealed class WeighingRepository
             AddParam(cmd, "@CL", FitLength(tr.Cliente, 10));
             AddParam(cmd, "@OR", FitLength(tr.Origen, 10));
             AddParam(cmd, "@DE", FitLength(tr.Destino, 10));
-            AddParam(cmd, "@GD", tr.GuiaDespacho.Trim());
+            AddParam(cmd, "@GD", FitLength(tr.GuiaDespacho, 50));
             AddParam(cmd, "@NI", tr.NetoInformado);
             AddParam(cmd, "@FI", tr.FechaIngreso.Date);
             AddParam(cmd, "@HI", tr.HoraIngreso);
@@ -195,38 +228,51 @@ public sealed class WeighingRepository
         }, ct).ConfigureAwait(false);
     }
 
-    public async Task<int> CompletarPesajeAsync(Pesaje p, CancellationToken ct = default)
+    public Task<int> CompletarPesajeAsync(Pesaje p, CancellationToken ct = default)
+        => CompletarPesajeAsync(p, preserveManualNeto: false, ct);
+
+    public async Task<int> CompletarPesajeAsync(Pesaje p, bool preserveManualNeto, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(p);
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         string pat = ChileanValidators.NormalizarPatente(p.Patente);
+        if (!ChileanValidators.EsPatenteValida(pat))
+        {
+            throw new InvalidOperationException("La patente ingresada no es válida.");
+        }
         p.Patente = pat;
-        p.Neto = WeighingCalculator.CalcularNeto(p.Bruto, p.Tara);
+        p.Neto = preserveManualNeto ? Math.Max(0, p.Neto) : WeighingCalculator.CalcularNeto(p.Bruto, p.Tara);
 
         int originalTransitoFolio = p.FolioPesaje;
         return await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            short actorId = p.UsuarioSalida > 0 ? p.UsuarioSalida : p.UsuarioIngreso;
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId, Domain.Security.AccionAutorizacion.IngresarPesaje, ct).ConfigureAwait(false);
+            p.FolioPesaje = originalTransitoFolio;
             if (p.FolioPesaje <= 0)
             {
                 p.FolioPesaje = await AllocateNextPesajeFolioAsync(conn, tx, caps, ct).ConfigureAwait(false);
             }
             else
             {
-                await using var existsCmd = _db.CreateCommand("SELECT COUNT(*) FROM DBPESAJES WHERE FLPESAJE = @FP", conn, tx);
-                AddParam(existsCmd, "@FP", p.FolioPesaje);
-                int exists = Convert.ToInt32(await existsCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+                FolioAvailabilityResult avail = await CheckFolioAvailabilityInternalAsync(
+                    conn, tx, caps, p.FolioPesaje, ignoreTransitoFolio: p.FolioPesaje, ignorePesajeFolio: null, ct).ConfigureAwait(false);
 
                 await using var trExistsCmd = _db.CreateCommand("SELECT COUNT(*) FROM DBTRANSITO WHERE FLPESAJE = @FP", conn, tx);
                 AddParam(trExistsCmd, "@FP", p.FolioPesaje);
                 int trExists = Convert.ToInt32(await trExistsCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
 
-                if (exists > 0)
+                if (!avail.Disponible)
                 {
                     if (trExists == 0)
                     {
-                        throw new InvalidOperationException($"El folio en tránsito #{p.FolioPesaje} ya fue completado anteriormente.");
+                        throw new InvalidOperationException(avail.Mensaje);
                     }
                     p.FolioPesaje = await AllocateNextPesajeFolioAsync(conn, tx, caps, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await AdvanceFolioPointersIfNeededAsync(conn, tx, caps, p.FolioPesaje, ct).ConfigureAwait(false);
                 }
             }
 
@@ -236,6 +282,14 @@ public sealed class WeighingRepository
             await using var delTr = new FbCommand("DELETE FROM DBTRANSITO WHERE FLPESAJE = @FP", conn, tx);
             AddParam(delTr, "@FP", originalTransitoFolio > 0 ? originalTransitoFolio : p.FolioPesaje);
             await delTr.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            if (p.FolioPesajeMop > 0)
+            {
+                await using var updMop = new FbCommand("UPDATE DBMOPPJES SET FLPESAJE = @FP WHERE FLMOP = @FM", conn, tx);
+                AddParam(updMop, "@FP", p.FolioPesaje);
+                AddParam(updMop, "@FM", p.FolioPesajeMop);
+                await updMop.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
 
             // Actualizar tara histórica del camión en catálogo si hay tara válida
             int taraCatalogo = Math.Min(p.Bruto, p.Tara);
@@ -248,8 +302,8 @@ public sealed class WeighingRepository
                     """, conn, tx);
                 AddParam(camCmd, "@PAT", pat);
                 AddParam(camCmd, "@ACO", ChileanValidators.NormalizarPatente(p.Acoplado));
-                AddParam(camCmd, "@TR", p.Transportista.Trim());
-                AddParam(camCmd, "@CH", p.Chofer.Trim());
+                AddParam(camCmd, "@TR", FitLength(p.Transportista, 10));
+                AddParam(camCmd, "@CH", FitLength(p.Chofer, 35));
                 AddParam(camCmd, "@TM", p.TipoMop);
                 AddParam(camCmd, "@LA", p.Largo);
                 AddParam(camCmd, "@TA", taraCatalogo);
@@ -260,7 +314,7 @@ public sealed class WeighingRepository
                 await camCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
-            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, p.UsuarioSalida, "PESAJE", "DBPESAJES", p.FolioPesaje.ToString(CultureInfo.InvariantCulture), "SALIDA", $"Patente={pat}, Bruto={p.Bruto}, Tara={p.Tara}, Neto={p.Neto}", ct).ConfigureAwait(false);
+            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, p.UsuarioSalida > 0 ? p.UsuarioSalida : p.UsuarioIngreso, "PESAJE", "DBPESAJES", p.FolioPesaje.ToString(CultureInfo.InvariantCulture), "SALIDA", $"Patente={pat}, Bruto={p.Bruto}, Tara={p.Tara}, Neto={p.Neto}, Fardos={p.Fardos}", ct).ConfigureAwait(false);
             return p.FolioPesaje;
         }, ct).ConfigureAwait(false);
     }
@@ -271,6 +325,7 @@ public sealed class WeighingRepository
         DateTime now = DateTime.Now;
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId, Domain.Security.AccionAutorizacion.AnularPesaje, ct).ConfigureAwait(false);
             if (caps.HasTranAnulAuditColumns)
             {
                 await using var archCmd = new FbCommand("""
@@ -492,12 +547,12 @@ public sealed class WeighingRepository
         {
             if (desde.HasValue)
             {
-                sql += " AND COALESCE(P.FECHASAL, P.FECHAING) >= @D";
+                sql += " AND (P.FECHASAL >= @D OR (P.FECHASAL IS NULL AND P.FECHAING >= @D))";
                 AddParam(cmd, "@D", desde.Value.Date);
             }
             if (hasta.HasValue)
             {
-                sql += " AND COALESCE(P.FECHASAL, P.FECHAING) <= @H";
+                sql += " AND (P.FECHASAL <= @H OR (P.FECHASAL IS NULL AND P.FECHAING <= @H))";
                 AddParam(cmd, "@H", hasta.Value.Date);
             }
             if (tipoPesaje.HasValue)
@@ -584,8 +639,11 @@ public sealed class WeighingRepository
         ticket.Patente = pat;
         ticket.Acoplado = ChileanValidators.NormalizarPatente(ticket.Acoplado);
 
+        int initialFolio = ticket.FolioPesaje;
         return await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId, Domain.Security.AccionAutorizacion.AgregarRegistro, ct).ConfigureAwait(false);
+            ticket.FolioPesaje = initialFolio;
             if (ticket.FolioPesaje > 0)
             {
                 FolioAvailabilityResult chk = await CheckFolioAvailabilityInternalAsync(conn, tx, caps, ticket.FolioPesaje, null, null, ct).ConfigureAwait(false);
@@ -621,11 +679,11 @@ public sealed class WeighingRepository
                 AddParam(trCmd, "@FP", ticket.FolioPesaje);
                 AddParam(trCmd, "@PAT", ticket.Patente);
                 AddParam(trCmd, "@ACO", ticket.Acoplado);
-                AddParam(trCmd, "@PR", ticket.Producto.Trim());
-                AddParam(trCmd, "@CL", ticket.Cliente.Trim());
-                AddParam(trCmd, "@OR", ticket.Origen.Trim());
-                AddParam(trCmd, "@DE", ticket.Destino.Trim());
-                AddParam(trCmd, "@GD", ticket.GuiaDespacho.Trim());
+                AddParam(trCmd, "@PR", FitLength(ticket.Producto, 12));
+                AddParam(trCmd, "@CL", FitLength(ticket.Cliente, 10));
+                AddParam(trCmd, "@OR", FitLength(ticket.Origen, 10));
+                AddParam(trCmd, "@DE", FitLength(ticket.Destino, 10));
+                AddParam(trCmd, "@GD", FitLength(ticket.GuiaDespacho, 50));
                 AddParam(trCmd, "@NI", ticket.NetoInformado);
                 AddParam(trCmd, "@FI", ticket.FechaIngreso.Date);
                 AddParam(trCmd, "@HI", ticket.HoraIngreso);
@@ -673,6 +731,8 @@ public sealed class WeighingRepository
 
         string farCol = caps.HasPesajesFardos ? ", FARDOS" : string.Empty;
         string farVal = caps.HasPesajesFardos ? ", @FAR" : string.Empty;
+        string foCol = caps.HasPesajesFolioOrigen ? ", FOLIO_ORIGEN" : string.Empty;
+        string foVal = caps.HasPesajesFolioOrigen ? ", @FO" : string.Empty;
 
         var insCmd = new FbCommand($"""
             INSERT INTO DBPESAJES (
@@ -680,13 +740,13 @@ public sealed class WeighingRepository
                 NETOINF, FECHAING, HORAING, FECHASAL, HORASAL, FECHAMOD, HORAMOD,
                 BRUTO, TARA, NETO, TMOP, LARGO, MAXBRUTO, ESTADOMOP, CHOFER, TRASPASO,
                 OBSERVA1, OBSERVA2, TRANSP, TARAREG, TPESAJE, SAVEDTOSERVER,
-                USUAING, USUASAL, USUAMOD, USUADEL, ANULADO{farCol})
+                USUAING, USUASAL, USUAMOD, USUADEL, ANULADO{farCol}{foCol})
             VALUES (
                 @FP, @PAT, @ACO, @FM, @PR, @CL, @OR, @DE, @GD,
                 @NI, @FI, @HI, @FS, @HS, @FMOD, @HMOD,
                 @BR, @TA, @NE, @TM, @LA, @MB, @EM, @CH, @TRS,
                 @OB1, @OB2, @TR, @TRG, @TP, @SV,
-                @UI, @US, @UM, @UD, @AN{farVal})
+                @UI, @US, @UM, @UD, @AN{farVal}{foVal})
             """, conn, tx);
         AddParam(insCmd, "@FP", ticket.FolioPesaje);
         AddParam(insCmd, "@PAT", ticket.Patente);
@@ -728,6 +788,10 @@ public sealed class WeighingRepository
         {
             AddParam(insCmd, "@FAR", Math.Max(0, ticket.Fardos));
         }
+        if (caps.HasPesajesFolioOrigen)
+        {
+            AddParam(insCmd, "@FO", Math.Max(0, ticket.FolioOrigen));
+        }
         return insCmd;
     }
 
@@ -743,6 +807,7 @@ public sealed class WeighingRepository
 
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId, Domain.Security.AccionAutorizacion.ModificarRegistro, ct).ConfigureAwait(false);
             string obs1 = caps.HasTransitoFardos
                 ? FitLength(tr.Observacion1, caps.ObservacionMaxLength)
                 : TicketCustomizationHelper.MergeFardosNote(tr.Observacion1, tr.Fardos, caps.ObservacionMaxLength);
@@ -762,7 +827,7 @@ public sealed class WeighingRepository
             AddParam(cmd, "@CL", FitLength(tr.Cliente, 10));
             AddParam(cmd, "@OR", FitLength(tr.Origen, 10));
             AddParam(cmd, "@DE", FitLength(tr.Destino, 10));
-            AddParam(cmd, "@GD", tr.GuiaDespacho.Trim());
+            AddParam(cmd, "@GD", FitLength(tr.GuiaDespacho, 50));
             AddParam(cmd, "@NI", tr.NetoInformado);
             AddParam(cmd, "@FI", tr.FechaIngreso.Date);
             AddParam(cmd, "@HI", tr.HoraIngreso);
@@ -805,6 +870,7 @@ public sealed class WeighingRepository
 
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId, Domain.Security.AccionAutorizacion.ModificarRegistro, ct).ConfigureAwait(false);
             string obs1 = FitLength(p.Observacion1, caps.ObservacionMaxLength);
             string obs2 = caps.HasPesajesFardos
                 ? FitLength(p.Observacion2, caps.ObservacionMaxLength)
@@ -820,7 +886,8 @@ public sealed class WeighingRepository
                     FECHAING = @FI, HORAING = @HI, FECHASAL = @FS, HORASAL = @HS,
                     FECHAMOD = @FMOD, HORAMOD = @HMOD, BRUTO = @BR, TARA = @TA, NETO = @NE,
                     CHOFER = @CH, OBSERVA1 = @OB1, OBSERVA2 = @OB2, TRANSP = @TR,
-                    TARAREG = @TRG, TPESAJE = @TP, ANULADO = @AN, USUAMOD = @UM{farSet}
+                    TARAREG = @TRG, TPESAJE = @TP, ANULADO = @AN, USUAMOD = @UM,
+                    USUADEL = CASE WHEN @AN = '1' THEN COALESCE(NULLIF(USUADEL, 0), @UM) ELSE 0 END{farSet}
                 WHERE FLPESAJE = @FP
                 """, conn, tx);
             AddParam(cmd, "@PAT", ChileanValidators.NormalizarPatente(p.Patente));
@@ -877,15 +944,22 @@ public sealed class WeighingRepository
         {
             throw new InvalidOperationException("El folio original a dividir debe ser mayor a 0.");
         }
-        if (request.NetoParte1 <= 0 || request.NetoParte2 <= 0)
+        if (request.BrutoParte1 < 0 || request.TaraParte1 < 0 || request.BrutoParte2 < 0 || request.TaraParte2 < 0)
         {
-            throw new InvalidOperationException("Ambas partes de la división deben tener Neto mayor a 0.");
+            throw new InvalidOperationException("Bruto y Tara en las partes divididas deben ser mayores o iguales a 0.");
+        }
+        if (WeighingCalculator.CalcularNeto(request.BrutoParte1, request.TaraParte1) != request.NetoParte1 ||
+            WeighingCalculator.CalcularNeto(request.BrutoParte2, request.TaraParte2) != request.NetoParte2)
+        {
+            throw new InvalidOperationException("Los valores |Bruto - Tara| de ambas partes deben coincidir exactamente con Neto Parte 1 y Neto Parte 2.");
         }
 
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
 
         return await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId, Domain.Security.AccionAutorizacion.AgregarRegistro, ct).ConfigureAwait(false);
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId, Domain.Security.AccionAutorizacion.ModificarRegistro, ct).ConfigureAwait(false);
             await using var sel = new FbCommand("SELECT FIRST 1 * FROM DBPESAJES WHERE FLPESAJE = @FP", conn, tx);
             AddParam(sel, "@FP", request.OriginalFolio);
             await using FbDataReader r = await sel.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -907,6 +981,10 @@ public sealed class WeighingRepository
             {
                 throw new InvalidOperationException($"El ticket #{request.OriginalFolio} tiene Neto={origNeto} kg (mínimo 2 kg para dividir).");
             }
+            if (request.NetoParte1 <= 0 || request.NetoParte2 <= 0)
+            {
+                throw new InvalidOperationException("Ambas partes de la división deben tener Neto mayor a 0.");
+            }
             if (request.NetoParte1 + request.NetoParte2 != origNeto)
             {
                 throw new InvalidOperationException($"La suma Neto Parte 1 ({request.NetoParte1:N0}) + Neto Parte 2 ({request.NetoParte2:N0}) debe igualar al Neto original ({origNeto:N0}).");
@@ -919,9 +997,10 @@ public sealed class WeighingRepository
 
             var clone = new Pesaje
             {
+                FolioOrigen = request.OriginalFolio,
                 Patente = GetStr(r, "PATENTE"),
                 Acoplado = GetStr(r, "ACOPLADO"),
-                FolioPesajeMop = GetInt(r, "FLPESAJEMOP"),
+                FolioPesajeMop = 0, // El registro MOP permanece asociado al folio original
                 Producto = GetStr(r, "PRODUCTO"),
                 Cliente = GetStr(r, "CLIENTE"),
                 Origen = GetStr(r, "ORIGEN"),
@@ -938,7 +1017,9 @@ public sealed class WeighingRepository
                 EstadoMop = short.TryParse(GetStr(r, "ESTADOMOP"), out short em) ? (EstadoNormaMop)em : EstadoNormaMop.NoAplica,
                 Chofer = GetStr(r, "CHOFER"),
                 Traspaso = GetNullableStr(r, "TRASPASO"),
-                Observacion1 = obs1OrigRaw,
+                Observacion1 = !caps.HasPesajesFardos && origFardos > 0
+                    ? TicketCustomizationHelper.MergeFardosNote(obs1OrigRaw, 0, caps.ObservacionMaxLength)
+                    : obs1OrigRaw,
                 Observacion2 = obs2OrigRaw,
                 Fardos = origFardos,
                 Transportista = GetStr(r, "TRANSP"),
@@ -980,34 +1061,44 @@ public sealed class WeighingRepository
                 newFolio = await AllocateNextPesajeFolioAsync(conn, tx, caps, ct).ConfigureAwait(false);
             }
 
-            string obs1Orig = clone.Observacion2;
-            string obs2New = clone.Observacion2;
+            string obs1Orig = obs2OrigRaw;
+            string obs2New = obs2OrigRaw;
             if (request.AppendSplitNote)
             {
-                string tagOrig = $"Dividido #{request.OriginalFolio}->{request.OriginalFolio}/{newFolio} (Orig {origNeto})";
-                string tagNew = $"División desde Folio #{request.OriginalFolio} (Orig {origNeto})";
-                obs1Orig = FitLength(tagOrig, caps.ObservacionMaxLength);
-                obs2New = FitLength(tagNew, caps.ObservacionMaxLength);
+                string tagOrig = $"Div #{request.OriginalFolio}->{request.OriginalFolio}/{newFolio}";
+                string tagNew = $"Div de #{request.OriginalFolio}";
+                obs1Orig = FitLength(string.IsNullOrWhiteSpace(obs2OrigRaw) ? tagOrig : $"{tagOrig} | {obs2OrigRaw}", caps.ObservacionMaxLength);
+                obs2New = FitLength(string.IsNullOrWhiteSpace(obs2OrigRaw) ? tagNew : $"{tagNew} | {obs2OrigRaw}", caps.ObservacionMaxLength);
             }
-            if (!caps.HasPesajesFardos && fardos1 > 0)
+            if (!caps.HasPesajesFardos)
             {
-                obs1Orig = TicketCustomizationHelper.MergeFardosNote(obs1Orig, fardos1, caps.ObservacionMaxLength);
+                obs1Orig = fardos1 > 0
+                    ? TicketCustomizationHelper.MergeFardosNote(obs1Orig, fardos1, caps.ObservacionMaxLength)
+                    : TicketCustomizationHelper.MergeFardosNote(obs1Orig, 0, caps.ObservacionMaxLength);
+                obs2New = fardos2 > 0
+                    ? TicketCustomizationHelper.MergeFardosNote(obs2New, fardos2, caps.ObservacionMaxLength)
+                    : TicketCustomizationHelper.MergeFardosNote(obs2New, 0, caps.ObservacionMaxLength);
             }
 
             DateTime now = DateTime.Now;
             string hhmm = now.ToString("HH:mm", CultureInfo.InvariantCulture);
 
             string farSet = caps.HasPesajesFardos ? ", FARDOS = @FAR" : string.Empty;
+            string legacyObs1Reset = !caps.HasPesajesFardos && origFardos > 0 ? ", OBSERVA1 = @OB1" : string.Empty;
             await using var upd = new FbCommand($"""
                 UPDATE DBPESAJES SET
                     BRUTO = @BR, TARA = @TA, NETO = @NE,
-                    OBSERVA2 = @OB2, FECHAMOD = @FMOD, HORAMOD = @HMOD, USUAMOD = @UM{farSet}
+                    OBSERVA2 = @OB2{legacyObs1Reset}, FECHAMOD = @FMOD, HORAMOD = @HMOD, USUAMOD = @UM{farSet}
                 WHERE FLPESAJE = @FP
                 """, conn, tx);
             AddParam(upd, "@BR", request.BrutoParte1);
             AddParam(upd, "@TA", request.TaraParte1);
             AddParam(upd, "@NE", request.NetoParte1);
             AddParam(upd, "@OB2", obs1Orig);
+            if (!caps.HasPesajesFardos && origFardos > 0)
+            {
+                AddParam(upd, "@OB1", TicketCustomizationHelper.MergeFardosNote(obs1OrigRaw, 0, caps.ObservacionMaxLength));
+            }
             AddParam(upd, "@FMOD", now.Date);
             AddParam(upd, "@HMOD", hhmm);
             AddParam(upd, "@UM", usuarioId);
@@ -1050,6 +1141,7 @@ public sealed class WeighingRepository
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId, Domain.Security.AccionAutorizacion.AnularPesaje, ct).ConfigureAwait(false);
             await using var sel = new FbCommand("SELECT ANULADO, BRUTO, TARA FROM DBPESAJES WHERE FLPESAJE = @FP", conn, tx);
             AddParam(sel, "@FP", folioPesaje);
             await using FbDataReader r = await sel.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -1067,13 +1159,14 @@ public sealed class WeighingRepository
 
             await using var upd = new FbCommand("""
                 UPDATE DBPESAJES
-                SET ANULADO = @AN, NETO = @NE, USUADEL = @UD, FECHAMOD = @FM, HORAMOD = @HM, USUAMOD = @UD
+                SET ANULADO = @AN, NETO = @NE, USUADEL = @UD, FECHAMOD = @FM, HORAMOD = @HM, USUAMOD = @UM
                 WHERE FLPESAJE = @FP
                 """, conn, tx);
             DateTime now = DateTime.Now;
             AddParam(upd, "@AN", nuevoAnulado ? "1" : "0");
             AddParam(upd, "@NE", nuevoNeto);
             AddParam(upd, "@UD", nuevoAnulado ? usuarioId : (short)0);
+            AddParam(upd, "@UM", usuarioId);
             AddParam(upd, "@FM", now.Date);
             AddParam(upd, "@HM", now.ToString("HH:mm", CultureInfo.InvariantCulture));
             AddParam(upd, "@FP", folioPesaje);
@@ -1085,33 +1178,56 @@ public sealed class WeighingRepository
 
     public async Task<List<ResumenTurno>> GetTonelajePorTurnoAsync(DateTime desde, DateTime hasta, CancellationToken ct = default)
     {
-        List<Pesaje> rows = await QueryPesajesAsync(desde, hasta, incluirAnulados: false, maxRows: 50000, ct: ct).ConfigureAwait(false);
-        var turnos = new Dictionary<int, (string Nombre, List<Pesaje> Items)>
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
+        string foCol = caps.HasPesajesFolioOrigen ? ", FOLIO_ORIGEN" : ", OBSERVA2";
+        var activeRows = new List<(int Folio, int FolioOrigen, string Obs2, int Hora, int Bruto, int Tara, int Neto)>();
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand($"""
+            SELECT FLPESAJE, HORASAL, HORAING, BRUTO, TARA, NETO{foCol}
+            FROM DBPESAJES
+            WHERE ANULADO <> '1'
+              AND (FECHASAL >= @D OR (FECHASAL IS NULL AND FECHAING >= @D))
+              AND (FECHASAL <= @H OR (FECHASAL IS NULL AND FECHAING <= @H))
+            """, conn);
+        AddParam(cmd, "@D", desde.Date);
+        AddParam(cmd, "@H", hasta.Date);
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
-            [1] = ("Turno 1 (Mañana 07:00 - 15:00)", []),
-            [2] = ("Turno 2 (Tarde 15:00 - 23:00)", []),
-            [3] = ("Turno 3 (Noche 23:00 - 07:00)", [])
-        };
-
-        foreach (Pesaje p in rows)
-        {
-            int hora = 8;
-            if (!string.IsNullOrEmpty(p.HoraSalida) && p.HoraSalida.Length >= 2 &&
-                int.TryParse(p.HoraSalida[..2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int hParsed))
-            {
-                hora = hParsed;
-            }
-            int turno = hora is >= 7 and < 15 ? 1 : (hora is >= 15 and < 23 ? 2 : 3);
-            turnos[turno].Items.Add(p);
+            string hs = GetStr(r, "HORASAL");
+            string hi = GetStr(r, "HORAING");
+            string hrRaw = hs.Length >= 2 ? hs : hi;
+            int hora = hrRaw.Length >= 2 && int.TryParse(hrRaw[..2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int hParsed)
+                ? hParsed
+                : 8;
+            int fo = caps.HasPesajesFolioOrigen ? GetInt(r, "FOLIO_ORIGEN") : 0;
+            string ob2 = caps.HasPesajesFolioOrigen ? string.Empty : GetStr(r, "OBSERVA2");
+            activeRows.Add((GetInt(r, "FLPESAJE"), fo, ob2, hora, GetInt(r, "BRUTO"), GetInt(r, "TARA"), GetInt(r, "NETO")));
         }
 
-        return turnos.Select(kv => new ResumenTurno(
-            kv.Key,
-            kv.Value.Nombre,
-            kv.Value.Items.Count,
-            kv.Value.Items.Sum(x => x.Bruto),
-            kv.Value.Items.Sum(x => x.Tara),
-            kv.Value.Items.Sum(x => x.Neto))).ToList();
+        var folioSet = activeRows.Select(x => x.Folio).ToHashSet();
+        var acc = new Dictionary<int, (string Nombre, int Count, int Bruto, int Tara, int Neto)>
+        {
+            [1] = ("Turno 1 (Mañana 07:00 - 15:00)", 0, 0, 0, 0),
+            [2] = ("Turno 2 (Tarde 15:00 - 23:00)", 0, 0, 0, 0),
+            [3] = ("Turno 3 (Noche 23:00 - 07:00)", 0, 0, 0, 0)
+        };
+
+        foreach ((int _, int fo, string ob2, int hora, int bruto, int tara, int neto) in activeRows)
+        {
+            int turno = hora is >= 7 and < 15 ? 1 : (hora is >= 15 and < 23 ? 2 : 3);
+            bool isSplitChild = (fo > 0 && folioSet.Contains(fo)) ||
+                (!caps.HasPesajesFolioOrigen && (ob2.Contains("División desde", StringComparison.OrdinalIgnoreCase) || ob2.Contains("Div de #", StringComparison.OrdinalIgnoreCase)));
+            var cur = acc[turno];
+            acc[turno] = (
+                cur.Nombre,
+                cur.Count + 1,
+                cur.Bruto + (isSplitChild ? neto : bruto),
+                cur.Tara + (isSplitChild ? 0 : tara),
+                cur.Neto + neto);
+        }
+
+        return acc.Select(kv => new ResumenTurno(kv.Key, kv.Value.Nombre, kv.Value.Count, kv.Value.Bruto, kv.Value.Tara, kv.Value.Neto)).ToList();
     }
 
     public async Task<List<TaraCamionReporte>> GetTarasCamionesReporteAsync(bool soloTarareg = false, CancellationToken ct = default)
@@ -1259,6 +1375,15 @@ public sealed class WeighingRepository
 
     private static async Task<int> AllocateNextPesajeFolioAsync(FbConnection conn, FbTransaction tx, DatabaseCapabilities caps, CancellationToken ct)
     {
+        // Serializar asignación de folio entre conexiones concurrentes bloqueando la fila maestra DBFOLIOS dentro de la transacción
+        string lockSql = caps.HasFoliosId
+            ? "UPDATE DBFOLIOS SET FLPESAJE = FLPESAJE WHERE ID = 1"
+            : "UPDATE DBFOLIOS SET FLPESAJE = FLPESAJE";
+        await using (var lockCmd = new FbCommand(lockSql, conn, tx))
+        {
+            await lockCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
         int safeMin = await PeekNextSafeFolioAsync(conn, tx, caps, ct).ConfigureAwait(false);
         int folio = safeMin;
         if (caps.HasGenPesaje)
@@ -1295,6 +1420,7 @@ public sealed class WeighingRepository
         return new()
         {
             FolioPesaje = GetInt(r, "FLPESAJE"),
+            FolioOrigen = TryGetInt(r, "FOLIO_ORIGEN"),
             Patente = GetStr(r, "PATENTE"),
             Acoplado = GetStr(r, "ACOPLADO"),
             FolioPesajeMop = GetInt(r, "FLPESAJEMOP"),

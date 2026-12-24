@@ -7,6 +7,7 @@ using PesajeProCamion.App.UI.Controls;
 using PesajeProCamion.App.UI.Dialogs;
 using PesajeProCamion.App.UI.Theme;
 using PesajeProCamion.Domain.Entities;
+using PesajeProCamion.Domain.Security;
 using PesajeProCamion.Domain.Services;
 using PesajeProCamion.Domain.Validation;
 using PesajeProCamion.Hardware.Printing;
@@ -26,10 +27,11 @@ public sealed class PesajeMopForm : Form
     private readonly TextBox _txtAcoplado = new() { CharacterCasing = CharacterCasing.Upper, MaxLength = 8 };
     private readonly ComboBox _cmbTipoMop = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly NumericUpDown _numLargo = new() { Minimum = 4, Maximum = 90, Value = 18 };
-    private readonly TextBox _txtTransp = new();
-    private readonly TextBox _txtChofer = new();
-    private readonly TextBox _txtGuia = new();
+    private readonly TextBox _txtTransp = new() { MaxLength = 10 };
+    private readonly TextBox _txtChofer = new() { MaxLength = 35 };
+    private readonly TextBox _txtGuia = new() { MaxLength = 50, CharacterCasing = CharacterCasing.Upper };
     private readonly ComboBox _cmbTipoCarga = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly CheckBox _chkDelantero315 = new();
 
     private readonly DataGridView _gridEjes = new();
     private readonly DataGridView _gridTandems = new();
@@ -42,11 +44,13 @@ public sealed class PesajeMopForm : Form
     private readonly Button _btnModo = new();
     private readonly Button _btnIniciar = new();
     private readonly Button _btnRegEje = new();
+    private readonly Button _btnReiniciar = new();
     private readonly Button _btnDemo = new();
     private readonly Button _btnTerminar = new();
     private readonly Button _btnVerNorma = new();
     private readonly Button _btnCancelar = new();
 
+    private List<MopNormaCamion> _origNormaCamiones = [];
     private List<MopNormaCamion> _normaCamiones = [];
     private Dictionary<short, MopNormaTandem> _normaTandems = [];
     private List<MopNormaEje> _normaEjes = [];
@@ -139,7 +143,15 @@ public sealed class PesajeMopForm : Form
         metaPanel.Controls.Add(new Label { Text = "Carga:", Location = new Point(692, 48), AutoSize = true });
         _cmbTipoCarga.SetBounds(742, 45, 218, 24);
 
-        metaPanel.Controls.AddRange([_txtFolio, _txtPatente, _txtAcoplado, _cmbTipoMop, _numLargo, _txtTransp, _txtChofer, _txtGuia, _cmbTipoCarga]);
+        _chkDelantero315.Text = "Eje delantero >= 315 mm (8.000 kg D.S. 181/2025)";
+        _chkDelantero315.AutoSize = true;
+        _chkDelantero315.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+        _chkDelantero315.ForeColor = AppTheme.NavyPrimary;
+        _chkDelantero315.Location = new Point(14, 76);
+        _chkDelantero315.CheckedChanged += (_, _) => ApplyFront315Override();
+        metaPanel.Height = 104;
+
+        metaPanel.Controls.AddRange([_txtFolio, _txtPatente, _txtAcoplado, _cmbTipoMop, _numLargo, _txtTransp, _txtChofer, _txtGuia, _cmbTipoCarga, _chkDelantero315]);
 
         var actionsBar = new FlowLayoutPanel
         {
@@ -160,8 +172,12 @@ public sealed class PesajeMopForm : Form
             _btnRegEje.Enabled = _activo && !_modoDinamico;
         };
 
+        bool puedePesarMop = PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.IngresarPesaje) &&
+                             PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.AgregarRegistro);
+
         _btnIniciar.Size = new Size(140, 36);
         AppTheme.StylePrimaryButton(_btnIniciar, AppIcon.AxleMop, "Iniciar Pesaje", "Comenzar captura por ejes");
+        _btnIniciar.Enabled = puedePesarMop;
         _btnIniciar.Click += (_, _) => StartWeighing();
 
         _btnRegEje.Size = new Size(144, 36);
@@ -169,24 +185,49 @@ public sealed class PesajeMopForm : Form
         _btnRegEje.Enabled = false;
         _btnRegEje.Click += (_, _) => RegisterStaticAxle();
 
+        _btnReiniciar.Size = new Size(128, 36);
+        AppTheme.StyleSecondaryButton(_btnReiniciar, AppIcon.Cancel, "Reiniciar", "Reiniciar captura actual de ejes", AppTheme.TextMuted);
+        _btnReiniciar.Enabled = false;
+        _btnReiniciar.Click += (_, _) => StartWeighing();
+
         _btnDemo.Size = new Size(162, 36);
         AppTheme.StyleSecondaryButton(_btnDemo, AppIcon.Refresh, "Reproducir Demo", "Simular pasada con curva DEMO1 de la base de datos", AppTheme.AccentAmber);
-        _btnDemo.Click += async (_, _) => await RunDemoAsync();
+        _btnDemo.Enabled = puedePesarMop;
+        _btnDemo.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Demo MOP", RunDemoAsync);
 
         _btnTerminar.Size = new Size(182, 36);
         AppTheme.StylePrimaryButton(_btnTerminar, AppIcon.Save, "Terminar e Imprimir", "Guardar pesaje MOP e imprimir boleto");
         _btnTerminar.Enabled = false;
-        _btnTerminar.Click += async (_, _) => await FinishAndSaveAsync();
+        _btnTerminar.Click += async (_, _) =>
+        {
+            if (!PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.IngresarPesaje) ||
+                !PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.AgregarRegistro))
+            {
+                MessageBox.Show(this, "No tiene permisos para registrar pesajes por ejes M.O.P.", "Seguridad", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!ChileanValidators.EsPatenteValida(_txtPatente.Text))
+            {
+                MessageBox.Show(this, "Ingrese una patente válida (4 a 8 caracteres).", "Validación", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (_expectedAxles <= 0 || _pesosCapturados.Count < _expectedAxles)
+            {
+                MessageBox.Show(this, $"Faltan ejes por capturar ({_pesosCapturados.Count}/{_expectedAxles}).", "Captura Incompleta", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            await AppTheme.SafeLoadAsync(this, "Guardar MOP", FinishAndSaveAsync);
+        };
 
         _btnVerNorma.Size = new Size(124, 36);
-        AppTheme.StyleSecondaryButton(_btnVerNorma, AppIcon.List, "Tipos MOP", "Ver normativa oficial Decreto 158/80");
+        AppTheme.StyleSecondaryButton(_btnVerNorma, AppIcon.List, "Tipos MOP", "Ver normativa oficial Decreto 158/80 y 181/2025");
         _btnVerNorma.Click += (_, _) => ShowNormativaModal();
 
         _btnCancelar.Size = new Size(106, 36);
         AppTheme.StyleDangerButton(_btnCancelar, AppIcon.Cancel, "Cerrar", "Cancelar / Cerrar");
         _btnCancelar.Click += (_, _) => Close();
 
-        actionsBar.Controls.AddRange([_btnModo, _btnIniciar, _btnRegEje, _btnDemo, _btnTerminar, _btnVerNorma, _btnCancelar]);
+        actionsBar.Controls.AddRange([_btnModo, _btnIniciar, _btnRegEje, _btnReiniciar, _btnDemo, _btnTerminar, _btnVerNorma, _btnCancelar]);
 
         var split = new SplitContainer { Size = new Size(1020, 400), Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, SplitterDistance = 200, BackColor = AppTheme.BorderSubtle };
         AppTheme.StyleDataGrid(_gridEjes);
@@ -235,15 +276,12 @@ public sealed class PesajeMopForm : Form
 
     private async Task InitDataAsync(string? patente, short tipoMop, short largo)
     {
-        (_normaCamiones, _normaTandems, _normaEjes, _normaLargos) = await _services.Mop.GetNormativaCompletaAsync();
+        (_origNormaCamiones, _normaTandems, _normaEjes, _normaLargos) = await _services.Mop.GetNormativaCompletaAsync();
         List<TipoCarga> cargas = await _services.Catalogs.GetTiposCargaAsync();
         BasculaInfo basc = await _services.Catalogs.GetBasculaAsync(1);
 
-        _txtFolio.Text = basc.FolioPesajeMop.ToString(CultureInfo.InvariantCulture);
-        _cmbTipoMop.DataSource = _normaCamiones;
-        _cmbTipoMop.DisplayMember = nameof(MopNormaCamion.Tipo);
-        MopNormaCamion? match = _normaCamiones.FirstOrDefault(c => c.Tipo == tipoMop) ?? _normaCamiones.FirstOrDefault();
-        if (match is not null) _cmbTipoMop.SelectedItem = match;
+        _txtFolio.Text = basc.FolioPesajeMop.ToString("D6", CultureInfo.InvariantCulture);
+        ApplyFront315Override(selectedTipo: tipoMop);
 
         _cmbTipoCarga.DataSource = cargas;
         _cmbTipoCarga.DisplayMember = nameof(TipoCarga.Descripcion);
@@ -263,6 +301,26 @@ public sealed class PesajeMopForm : Form
                 if (cam.Largo >= 4) _numLargo.Value = Math.Clamp((int)cam.Largo, 4, 90);
             }
         }
+    }
+
+    private void ApplyFront315Override(short? selectedTipo = null)
+    {
+        if (_origNormaCamiones.Count == 0) return;
+        short targetTipo = selectedTipo ?? (_cmbTipoMop.SelectedItem is MopNormaCamion cur ? cur.Tipo : (short)510);
+        bool use315 = _chkDelantero315.Checked && _normaTandems.ContainsKey(13);
+
+        _normaCamiones = _origNormaCamiones
+            .Select(c => use315 && c.Tandem01 == 9
+                ? c with { Tandem01 = 13, Maximo = c.Maximo == 17000 ? 18000 : c.Maximo }
+                : c)
+            .ToList();
+
+        _cmbTipoMop.DataSource = null;
+        _cmbTipoMop.DataSource = _normaCamiones;
+        _cmbTipoMop.DisplayMember = nameof(MopNormaCamion.Tipo);
+        MopNormaCamion? match = _normaCamiones.FirstOrDefault(c => c.Tipo == targetTipo) ?? _normaCamiones.FirstOrDefault();
+        if (match is not null) _cmbTipoMop.SelectedItem = match;
+        if (_activo) EvaluateAndRenderProgress();
     }
 
     private void OnReadingReceived(object? sender, ScaleReadingEventArgs e)
@@ -298,6 +356,7 @@ public sealed class PesajeMopForm : Form
         _activo = true;
         _btnIniciar.Enabled = false;
         _btnRegEje.Enabled = !_modoDinamico;
+        _btnReiniciar.Enabled = true;
         _btnTerminar.Enabled = true;
         EvaluateAndRenderProgress();
     }

@@ -48,7 +48,7 @@ public sealed class PesajeWorkspaceControl : UserControl
     private readonly TextBox _txtChoferCod = new() { MaxLength = 35 };
     private readonly TextBox _txtChoferNombre = new() { ReadOnly = true };
     private readonly TextBox _txtGuia = new() { MaxLength = 50, CharacterCasing = CharacterCasing.Upper };
-    private readonly NumericUpDown _numNetoInf = new() { Maximum = 200_000, ThousandsSeparator = true };
+    private readonly NumericUpDown _numNetoInf = new() { Maximum = 999_999, ThousandsSeparator = true };
     private readonly NumericUpDown _numFardos = new() { Minimum = 0, Maximum = 999_999, ThousandsSeparator = true };
     private readonly CheckBox _chkMostrarFardos = new();
     private readonly Label _lblFardosField = new();
@@ -57,9 +57,9 @@ public sealed class PesajeWorkspaceControl : UserControl
     private readonly TextBox _txtObs = new() { MaxLength = 120 };
     private readonly CheckBox _chkUsarTaraReg = new();
 
-    private readonly NumericUpDown _numBruto = new() { Maximum = 200_000, ThousandsSeparator = true, ReadOnly = true };
-    private readonly NumericUpDown _numTara = new() { Maximum = 200_000, ThousandsSeparator = true, ReadOnly = true };
-    private readonly NumericUpDown _numNeto = new() { Maximum = 200_000, ThousandsSeparator = true, ReadOnly = true };
+    private readonly NumericUpDown _numBruto = new() { Maximum = 999_999, ThousandsSeparator = true, ReadOnly = true };
+    private readonly NumericUpDown _numTara = new() { Maximum = 999_999, ThousandsSeparator = true, ReadOnly = true };
+    private readonly NumericUpDown _numNeto = new() { Maximum = 999_999, ThousandsSeparator = true, ReadOnly = true };
     private readonly Label _lblTaraRef = new();
     private readonly Label _lblIngresoInfo = new();
     private readonly Label _lblMsg = new();
@@ -302,6 +302,13 @@ public sealed class PesajeWorkspaceControl : UserControl
         _numTipoMop.Dock = DockStyle.Fill; _numTipoMop.Margin = new Padding(0, 3, 4, 0);
         _numLargo.Dock = DockStyle.Fill; _numLargo.Margin = new Padding(0, 3, 4, 0);
         _chkUsarTaraReg.Text = "Tara Reg."; _chkUsarTaraReg.Dock = DockStyle.Fill; _chkUsarTaraReg.Margin = new Padding(2, 2, 0, 0);
+        _chkUsarTaraReg.CheckedChanged += (_, _) =>
+        {
+            if (_chkUsarTaraReg.Focused && _chkUsarTaraReg.Checked)
+            {
+                ApplyRegisteredTare();
+            }
+        };
         mopRow.Controls.Add(_numTipoMop, 0, 0);
         mopRow.Controls.Add(_numLargo, 1, 0);
         mopRow.Controls.Add(_chkUsarTaraReg, 2, 0);
@@ -766,6 +773,13 @@ public sealed class PesajeWorkspaceControl : UserControl
             _lblMsg.ForeColor = AppTheme.AccentDanger;
             return;
         }
+        int minZeroKg = _services.ConfigActual.BasculaEnCeroActivo ? Math.Max(1, _services.ConfigActual.CeroBasculaKg) : 1;
+        if (!_services.TestMode && _currentWeightKg <= minZeroKg)
+        {
+            _lblMsg.Text = $"La báscula está en zona de cero ({_currentWeightKg:N0} kg <= {minZeroKg:N0} kg). Posicione el camión antes de capturar.";
+            _lblMsg.ForeColor = AppTheme.AccentDanger;
+            return;
+        }
         AssignCapturedWeight(_currentWeightKg, isTrailer);
     }
 
@@ -1216,7 +1230,7 @@ public sealed class PesajeWorkspaceControl : UserControl
 
     private async Task LookupCamionAsync()
     {
-        List<Camion> list = await _services.Catalogs.GetCamionesAsync();
+        List<Camion> list = await _services.Catalogs.GetCamionesAsync(null, soloActivos: true);
         using var dlg = new CatalogLookupDialog<Camion>("Seleccionar Camión", list, c => $"{c.Patente} {c.Acoplado}", ("Patente", c => c.Patente, 90), ("Acoplado", c => c.Acoplado, 80), ("Tara", c => $"{c.Tara:N0}", 85));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null)
         {
@@ -1227,7 +1241,7 @@ public sealed class PesajeWorkspaceControl : UserControl
 
     private async Task LookupClienteAsync()
     {
-        List<Cliente> list = await _services.Catalogs.GetClientesAsync();
+        List<Cliente> list = await _services.Catalogs.GetClientesAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Cliente>("Seleccionar Cliente", list, c => $"{c.Rut} {c.Nombre}", ("RUT", c => $"{c.Rut}-{c.Digito}", 90), ("Nombre", c => c.Nombre, 220), ("Ciudad", c => c.Ciudad, 110));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null)
         {
@@ -1238,7 +1252,7 @@ public sealed class PesajeWorkspaceControl : UserControl
 
     private async Task LookupProductoAsync()
     {
-        List<Producto> list = await _services.Catalogs.GetProductosAsync();
+        List<Producto> list = await _services.Catalogs.GetProductosAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Producto>("Seleccionar Producto", list, p => $"{p.Codigo} {p.Descripcion}", ("Código", p => p.Codigo, 100), ("Descripción", p => p.Descripcion, 260));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null)
         {
@@ -1249,7 +1263,7 @@ public sealed class PesajeWorkspaceControl : UserControl
 
     private async Task LookupOrigenAsync()
     {
-        List<Origen> list = await _services.Catalogs.GetOrigenesAsync();
+        List<Origen> list = await _services.Catalogs.GetOrigenesAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Origen>("Seleccionar Origen", list, o => $"{o.Codigo} {o.Descripcion}", ("Código", o => o.Codigo, 80), ("Descripción", o => o.Descripcion, 260));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null)
         {
@@ -1260,7 +1274,7 @@ public sealed class PesajeWorkspaceControl : UserControl
 
     private async Task LookupDestinoAsync()
     {
-        List<Destino> list = await _services.Catalogs.GetDestinosAsync();
+        List<Destino> list = await _services.Catalogs.GetDestinosAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Destino>("Seleccionar Destino", list, d => $"{d.Codigo} {d.Descripcion}", ("Código", d => d.Codigo, 80), ("Descripción", d => d.Descripcion, 260));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null)
         {
@@ -1271,7 +1285,7 @@ public sealed class PesajeWorkspaceControl : UserControl
 
     private async Task LookupTranspAsync()
     {
-        List<Transportista> list = await _services.Catalogs.GetTransportistasAsync();
+        List<Transportista> list = await _services.Catalogs.GetTransportistasAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Transportista>("Seleccionar Transportista", list, t => $"{t.Rut} {t.Nombre}", ("RUT", t => t.Rut, 95), ("Nombre", t => t.Nombre, 240));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null)
         {
@@ -1282,7 +1296,7 @@ public sealed class PesajeWorkspaceControl : UserControl
 
     private async Task LookupChoferAsync()
     {
-        List<Chofer> list = await _services.Catalogs.GetChoferesAsync();
+        List<Chofer> list = await _services.Catalogs.GetChoferesAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Chofer>("Seleccionar Chofer", list, c => $"{c.Rut} {c.Nombre}", ("RUT", c => c.Rut, 95), ("Nombre", c => c.Nombre, 240));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null)
         {

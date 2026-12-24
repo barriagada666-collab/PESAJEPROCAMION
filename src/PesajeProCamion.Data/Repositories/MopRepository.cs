@@ -103,24 +103,42 @@ public sealed class MopRepository
         ArgumentNullException.ThrowIfNull(p);
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         string pat = ChileanValidators.NormalizarPatente(p.Patente);
+        int initialFolioMop = p.FolioMop;
         return await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, p.UsuarioId, Domain.Security.AccionAutorizacion.IngresarPesaje, ct).ConfigureAwait(false);
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, p.UsuarioId, Domain.Security.AccionAutorizacion.AgregarRegistro, ct).ConfigureAwait(false);
+
+            p.FolioMop = initialFolioMop;
+            string lockSql = caps.HasFoliosId
+                ? "UPDATE DBFOLIOS SET FLPESAJEMOP = FLPESAJEMOP WHERE ID = 1"
+                : "UPDATE DBFOLIOS SET FLPESAJEMOP = FLPESAJEMOP";
+            await using (var lockCmd = new FbCommand(lockSql, conn, tx))
+            {
+                await lockCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
             if (p.FolioMop <= 0)
             {
+                await using var maxCmd = new FbCommand("SELECT COALESCE((SELECT FIRST 1 FLPESAJEMOP FROM DBFOLIOS), 1), COALESCE((SELECT MAX(FLMOP) FROM DBMOPPJES), 0) FROM RDB$DATABASE", conn, tx);
+                await using FbDataReader mr = await maxCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                await mr.ReadAsync(ct).ConfigureAwait(false);
+                int fMop = Convert.ToInt32(mr.GetValue(0), CultureInfo.InvariantCulture);
+                int maxMop = Convert.ToInt32(mr.GetValue(1), CultureInfo.InvariantCulture);
+                await mr.CloseAsync().ConfigureAwait(false);
+
+                int candidate = Math.Max(fMop, maxMop + 1);
                 if (caps.HasGenMop)
                 {
                     await using var gen = new FbCommand("SELECT NEXT VALUE FOR GEN_FLPESAJEMOP FROM RDB$DATABASE", conn, tx);
-                    p.FolioMop = Convert.ToInt32(await gen.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+                    int genVal = Convert.ToInt32(await gen.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+                    candidate = Math.Max(candidate, genVal);
+                    if (genVal < candidate)
+                    {
+                        await Schema.FirebirdSchemaManager.SynchronizeGeneratorAsync(conn, tx, "GEN_FLPESAJEMOP", candidate, ct).ConfigureAwait(false);
+                    }
                 }
-                else
-                {
-                    await using var maxCmd = new FbCommand("SELECT COALESCE((SELECT FIRST 1 FLPESAJEMOP FROM DBFOLIOS), 1), COALESCE((SELECT MAX(FLMOP) FROM DBMOPPJES), 0) FROM RDB$DATABASE", conn, tx);
-                    await using FbDataReader mr = await maxCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    await mr.ReadAsync(ct).ConfigureAwait(false);
-                    int fMop = Convert.ToInt32(mr.GetValue(0), CultureInfo.InvariantCulture);
-                    int maxMop = Convert.ToInt32(mr.GetValue(1), CultureInfo.InvariantCulture);
-                    p.FolioMop = Math.Max(fMop, maxMop + 1);
-                }
+                p.FolioMop = candidate;
             }
 
             await using var updBasc = new FbCommand("UPDATE DBBASCULAS SET FLPESAJEMOP = @NEXT WHERE BASCULA = @B", conn, tx);
@@ -151,14 +169,14 @@ public sealed class MopRepository
             AddParam(cmd, "@F", p.Fecha.Date);
             AddParam(cmd, "@H", p.Hora);
             AddParam(cmd, "@TC", p.TipoCarga);
-            AddParam(cmd, "@TR", p.Transportista.Trim());
+            AddParam(cmd, "@TR", FitLength(p.Transportista, 10));
             AddParam(cmd, "@TM", p.TipoMop);
             AddParam(cmd, "@LA", p.Largo);
             AddParam(cmd, "@BR", p.Bruto);
             AddParam(cmd, "@MA", p.Maximo);
             AddParam(cmd, "@SP", p.Sobrepeso);
-            AddParam(cmd, "@GD", p.GuiaDespacho.Trim());
-            AddParam(cmd, "@CH", p.Chofer.Trim());
+            AddParam(cmd, "@GD", FitLength(p.GuiaDespacho, 50));
+            AddParam(cmd, "@CH", FitLength(p.Chofer, 35));
             AddParam(cmd, "@ES", ((short)p.Estado).ToString(CultureInfo.InvariantCulture));
             AddParam(cmd, "@SV", p.SavedToServer);
             AddParam(cmd, "@US", p.UsuarioId);
@@ -183,6 +201,11 @@ public sealed class MopRepository
                 AddParam(dcmd, "@SV", d.SavedToServer);
                 await dcmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
+
+            await SecurityRepository.InsertAuditInternalAsync(
+                conn, tx, caps, p.UsuarioId, "MOP", "DBMOPPJES",
+                p.FolioMop.ToString(CultureInfo.InvariantCulture), "PESAJE_EJES",
+                $"Patente={pat}, TMOP={p.TipoMop}, Bruto={p.Bruto}, Max={p.Maximo}, Sobrepeso={p.Sobrepeso}, Estado={p.Estado}", ct).ConfigureAwait(false);
 
             return p.FolioMop;
         }, ct).ConfigureAwait(false);

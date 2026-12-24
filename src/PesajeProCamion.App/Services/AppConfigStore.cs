@@ -16,19 +16,17 @@ public sealed class AppConfigStore
 
     public static bool IsPortableMode =>
         File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.flag")) ||
-        File.Exists(Path.Combine(AppContext.BaseDirectory, "appsettings.json")) ||
-        !AppContext.BaseDirectory.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), StringComparison.OrdinalIgnoreCase);
+        File.Exists(Path.Combine(AppContext.BaseDirectory, "appsettings.json"));
 
     public static string ConfigFilePath
     {
         get
         {
-            string localPortable = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
-            if (File.Exists(localPortable) || File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.flag")))
+            if (IsPortableMode)
             {
-                return localPortable;
+                return Path.Combine(AppContext.BaseDirectory, "appsettings.json");
             }
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PesajeProCamion", "appsettings.json");
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PesajeProCamion", "appsettings.json");
         }
     }
 
@@ -158,8 +156,8 @@ public sealed class AppConfigStore
     private static IEnumerable<string> GetReadCandidates()
     {
         yield return Path.Combine(AppContext.BaseDirectory, "appsettings.json");
-        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PesajeProCamion", "appsettings.json");
         yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PesajeProCamion", "appsettings.json");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PesajeProCamion", "appsettings.json");
     }
 
     private static void WritePayloadFile(string path, StoredConfig payload)

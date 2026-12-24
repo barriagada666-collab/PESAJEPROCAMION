@@ -159,6 +159,32 @@ public sealed class DomainTests
         Assert.Equal(1, slicePat.Kpis.TicketsAnulados);
         Assert.Equal(20000, slicePat.Kpis.TotalNetoKg);
         Assert.Equal(51, slicePat.Kpis.TotalFardos);
+
+        // P2: Anti-doble-conteo en tickets divididos + KPIs de vehículos, destino, chofer, operador y folio
+        List<Pesaje> splitDataset =
+        [
+            new() { FolioPesaje = 10, FolioOrigen = 0, FechaSalida = new DateTime(2026, 11, 10), Patente = "AA1122", Cliente = "C1", NombreCliente = "CLI1", Destino = "D1", NombreDestino = "PUERTO", Chofer = "CH1", NombreChofer = "JUAN", Producto = "P1", NombreProducto = "RESINA", NombreUsuarioSalida = "BARRIAGADA", Bruto = 24000, Tara = 15000, Neto = 9000, Fardos = 30, TipoPesaje = TipoPesaje.Despacho },
+            new() { FolioPesaje = 11, FolioOrigen = 10, FechaSalida = new DateTime(2026, 11, 10), Patente = "AA1122", Cliente = "C1", NombreCliente = "CLI1", Destino = "D1", NombreDestino = "PUERTO", Chofer = "CH1", NombreChofer = "JUAN", Producto = "P1", NombreProducto = "RESINA", NombreUsuarioSalida = "BARRIAGADA", Bruto = 21000, Tara = 15000, Neto = 6000, Fardos = 20, TipoPesaje = TipoPesaje.Despacho },
+            new() { FolioPesaje = 12, FolioOrigen = 0, FechaSalida = new DateTime(2026, 12, 1), Patente = "BB3344", Cliente = "C2", NombreCliente = "CLI2", Destino = "D2", NombreDestino = "BODEGA", Chofer = "CH2", NombreChofer = "PEDRO", Producto = "P2", NombreProducto = "CARTON", NombreUsuarioSalida = "OP1", Bruto = 28000, Tara = 12000, Neto = 16000, Fardos = 10, TipoPesaje = TipoPesaje.MovimientoInterno }
+        ];
+        AnalyticsResult splitKpi = AnalyticsCalculator.FilterAndAnalyze(splitDataset, new ReportFilterCriteria(), ticketsEnProcesoCount: 4);
+        Assert.Equal(2, splitKpi.Kpis.CantidadVehiculosUnicos);
+        Assert.Equal(4, splitKpi.Kpis.TicketsEnProceso);
+        Assert.Equal(1, splitKpi.Kpis.DivisionesDerivadas);
+        Assert.Equal(58000, splitKpi.Kpis.TotalBrutoKg);
+        Assert.Equal(27000, splitKpi.Kpis.TotalTaraKg); // 15000 + 12000 (sin duplicar tara 15000)
+        Assert.Equal(31000, splitKpi.Kpis.TotalNetoKg); // 58000 - 27000 = 31000
+        Assert.Equal(splitKpi.Kpis.TotalNetoKg, splitKpi.Kpis.TotalBrutoKg - splitKpi.Kpis.TotalTaraKg);
+        Assert.Equal(2, splitKpi.Kpis.DespachosCount);
+        Assert.Equal(1, splitKpi.Kpis.MovInternosCount);
+        Assert.Equal(2, splitKpi.TendenciaMensual.Count);
+        Assert.Equal(2, splitKpi.PorDestino.Count);
+        Assert.Equal(2, splitKpi.PorChofer.Count);
+        Assert.Equal(2, splitKpi.PorOperador.Count);
+
+        AnalyticsResult byDest = AnalyticsCalculator.FilterAndAnalyze(splitDataset, new ReportFilterCriteria { Destino = "PUERTO", Chofer = "JUAN", Operador = "BARRIAGADA", Folio = 11 });
+        Assert.Single(byDest.Filtrados);
+        Assert.Equal(11, byDest.Filtrados[0].FolioPesaje);
     }
 
     [Fact]

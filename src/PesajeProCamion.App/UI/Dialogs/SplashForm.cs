@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Windows.Forms;
+using PesajeProCamion.App.Services;
 using PesajeProCamion.App.UI.Theme;
 
 namespace PesajeProCamion.App.UI.Dialogs;
@@ -115,7 +116,7 @@ public sealed class SplashForm : Form
             Location = new Point(24, 250),
             Size = new Size(328, 18),
             TextAlign = ContentAlignment.MiddleRight,
-            Text = "Versión 2.5.1 (.NET 10 Zero-Deps)",
+            Text = $"Versión {AppVersionInfo.Number} (.NET 10 Zero-Deps)",
             ForeColor = AppTheme.NavyPrimary,
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold)
         };

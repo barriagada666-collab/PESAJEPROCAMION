@@ -30,6 +30,15 @@ public sealed class ClientesForm : CatalogCrudBaseForm<Cliente>
         _txtDv = AddTextBox(326, 14, 38, 1, CharacterCasing.Upper);
         _txtRut.Leave += (_, _) =>
         {
+            (string rutNum, string dvParsed) = ChileanValidators.SepararRut(_txtRut.Text);
+            if (!string.IsNullOrEmpty(rutNum))
+            {
+                _txtRut.Text = rutNum;
+                if (!string.IsNullOrEmpty(dvParsed) && string.IsNullOrWhiteSpace(_txtDv.Text))
+                {
+                    _txtDv.Text = dvParsed;
+                }
+            }
             string dv = ChileanValidators.CalcularDigitoVerificador(_txtRut.Text);
             if (!string.IsNullOrEmpty(dv) && string.IsNullOrWhiteSpace(_txtDv.Text))
             {
@@ -55,9 +64,12 @@ public sealed class ClientesForm : CatalogCrudBaseForm<Cliente>
         _txtCasilla = AddTextBox(150, 230, 210, 25);
     }
 
+    protected override string CatalogEntityKind => "CLIENTE";
+    protected override bool GetItemActivo(Cliente item) => item.Activo;
+    protected override string GetItemSearchText(Cliente item) => $"{item.Rut}-{item.Digito} {item.Nombre} {item.Giro} {item.Ciudad}";
     protected override Task<List<Cliente>> FetchAllAsync() => Services.Catalogs.GetClientesAsync();
     protected override Task PersistEntityAsync(Cliente entity, short usuarioId) => Services.Catalogs.SaveClienteAsync(entity, usuarioId);
-    protected override Task DeleteByKeyAsync(string key) => Services.Catalogs.DeleteClienteAsync(key);
+    protected override Task DeleteByKeyAsync(string key, short actorId) => Services.Catalogs.DeleteClienteAsync(key, actorId);
     protected override string GetItemKey(Cliente item) => item.Rut;
     protected override void SetKeyEditable(bool editable) => _txtRut.ReadOnly = !editable;
 
@@ -81,19 +93,25 @@ public sealed class ClientesForm : CatalogCrudBaseForm<Cliente>
         _txtCasilla.Text = item.Casilla;
     }
 
-    protected override Cliente BuildEntityFromInputs() => new()
+    protected override Cliente BuildEntityFromInputs()
     {
-        Rut = _txtRut.Text.Trim(),
-        Digito = _txtDv.Text.Trim().ToUpperInvariant(),
-        Nombre = _txtNombre.Text.Trim(),
-        Giro = _txtGiro.Text.Trim(),
-        Direccion = _txtDir.Text.Trim(),
-        Comuna = _txtComuna.Text.Trim(),
-        Ciudad = _txtCiudad.Text.Trim(),
-        Telefono = _txtTel.Text.Trim(),
-        Fax = _txtFax.Text.Trim(),
-        Casilla = _txtCasilla.Text.Trim()
-    };
+        (string rutNum, string dvParsed) = ChileanValidators.SepararRut(_txtRut.Text);
+        return new()
+        {
+            Rut = string.IsNullOrEmpty(rutNum) ? _txtRut.Text.Trim() : rutNum,
+            Digito = (string.IsNullOrWhiteSpace(_txtDv.Text) ? dvParsed : _txtDv.Text).Trim().ToUpperInvariant(),
+            Nombre = _txtNombre.Text.Trim(),
+            Giro = _txtGiro.Text.Trim(),
+            Direccion = _txtDir.Text.Trim(),
+            Comuna = _txtComuna.Text.Trim(),
+            Ciudad = _txtCiudad.Text.Trim(),
+            Telefono = _txtTel.Text.Trim(),
+            Fax = _txtFax.Text.Trim(),
+            Casilla = _txtCasilla.Text.Trim(),
+            UsuarioIngreso = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.UsuarioIngreso : (Services.UsuarioActual?.Id ?? 0),
+            Activo = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.Activo : true
+        };
+    }
 
     protected override string? ValidateInputs()
     {
@@ -146,7 +164,7 @@ public sealed class CamionesForm : CatalogCrudBaseForm<Camion>
         AppTheme.StyleSecondaryButton(btnLkTr, AppIcon.Search, string.Empty, "Buscar transportista", null, Tip);
         btnLkTr.Click += async (_, _) =>
         {
-            List<Transportista> trs = await Services.Catalogs.GetTransportistasAsync();
+            List<Transportista> trs = await Services.Catalogs.GetTransportistasAsync(soloActivos: true);
             using var dlg = new CatalogLookupDialog<Transportista>("Transportistas", trs, t => $"{t.Rut} {t.Nombre}", ("RUT", t => t.Rut, 90), ("Nombre", t => t.Nombre, 220));
             if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null) _txtTransp.Text = dlg.SelectedItem.Rut;
         };
@@ -158,7 +176,7 @@ public sealed class CamionesForm : CatalogCrudBaseForm<Camion>
         AppTheme.StyleSecondaryButton(btnLkCh, AppIcon.Search, string.Empty, "Buscar chofer", null, Tip);
         btnLkCh.Click += async (_, _) =>
         {
-            List<Chofer> chs = await Services.Catalogs.GetChoferesAsync();
+            List<Chofer> chs = await Services.Catalogs.GetChoferesAsync(soloActivos: true);
             using var dlg = new CatalogLookupDialog<Chofer>("Choferes", chs, c => $"{c.Rut} {c.Nombre}", ("RUT", c => c.Rut, 90), ("Nombre", c => c.Nombre, 220));
             if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null) _txtChofer.Text = dlg.SelectedItem.Rut;
         };
@@ -190,9 +208,12 @@ public sealed class CamionesForm : CatalogCrudBaseForm<Camion>
         FormSurface.Controls.AddRange([_numTmop, _numLargo, _numTara, _chkTaraReg, _dtTaraReg, _numDias]);
     }
 
+    protected override string CatalogEntityKind => "CAMION";
+    protected override bool GetItemActivo(Camion item) => item.Activo;
+    protected override string GetItemSearchText(Camion item) => $"{item.Patente} {item.Acoplado} {item.Transportista} {item.Chofer}";
     protected override Task<List<Camion>> FetchAllAsync() => Services.Catalogs.GetCamionesAsync();
     protected override Task PersistEntityAsync(Camion entity, short usuarioId) => Services.Catalogs.SaveCamionAsync(entity, usuarioId);
-    protected override Task DeleteByKeyAsync(string key) => Services.Catalogs.DeleteCamionAsync(key);
+    protected override Task DeleteByKeyAsync(string key, short actorId) => Services.Catalogs.DeleteCamionAsync(key, actorId);
     protected override string GetItemKey(Camion item) => item.Patente;
     protected override void SetKeyEditable(bool editable) => _txtPatente.ReadOnly = !editable;
 
@@ -218,21 +239,29 @@ public sealed class CamionesForm : CatalogCrudBaseForm<Camion>
         _numDias.Value = Math.Clamp((int)item.DiasValidez, 0, 3650);
     }
 
-    protected override Camion BuildEntityFromInputs() => new()
+    protected override Camion BuildEntityFromInputs()
     {
-        Patente = ChileanValidators.NormalizarPatente(_txtPatente.Text),
-        Acoplado = ChileanValidators.NormalizarPatente(_txtAcoplado.Text),
-        Transportista = _txtTransp.Text.Trim(),
-        Chofer = _txtChofer.Text.Trim(),
-        TipoMop = (short)_numTmop.Value,
-        Largo = (short)_numLargo.Value,
-        Tara = (int)_numTara.Value,
-        TaraRegistrada = _chkTaraReg.Checked,
-        FechaTaraRegistrada = _chkTaraReg.Checked ? _dtTaraReg.Value.Date : null,
-        DiasValidez = (short)_numDias.Value,
-        FechaTara = DateTime.Today,
-        HoraTara = DateTime.Now.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture)
-    };
+        bool keepExistingTaraStamp = !IsNewRecord && CurrentItem is not null && CurrentItem.Tara == (int)_numTara.Value;
+        return new()
+        {
+            Patente = ChileanValidators.NormalizarPatente(_txtPatente.Text),
+            Acoplado = ChileanValidators.NormalizarPatente(_txtAcoplado.Text),
+            Transportista = _txtTransp.Text.Trim(),
+            Chofer = _txtChofer.Text.Trim(),
+            TipoMop = (short)_numTmop.Value,
+            Largo = (short)_numLargo.Value,
+            Tara = (int)_numTara.Value,
+            TaraRegistrada = _chkTaraReg.Checked,
+            FechaTaraRegistrada = _chkTaraReg.Checked ? _dtTaraReg.Value.Date : null,
+            DiasValidez = (short)_numDias.Value,
+            FechaTara = keepExistingTaraStamp ? CurrentItem!.FechaTara : DateTime.Today,
+            HoraTara = keepExistingTaraStamp && !string.IsNullOrWhiteSpace(CurrentItem!.HoraTara)
+                ? CurrentItem.HoraTara
+                : DateTime.Now.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture),
+            UsuarioIngreso = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.UsuarioIngreso : (Services.UsuarioActual?.Id ?? 0),
+            Activo = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.Activo : true
+        };
+    }
 
     protected override string? ValidateInputs()
     {
@@ -269,14 +298,23 @@ public sealed class ProductosForm : CatalogCrudBaseForm<Producto>
         _txtDescrip = AddTextBox(160, 62, 355, 60, CharacterCasing.Upper);
     }
 
+    protected override string CatalogEntityKind => "PRODUCTO";
+    protected override bool GetItemActivo(Producto item) => item.Activo;
+    protected override string GetItemSearchText(Producto item) => $"{item.Codigo} {item.Descripcion}";
     protected override Task<List<Producto>> FetchAllAsync() => Services.Catalogs.GetProductosAsync();
     protected override Task PersistEntityAsync(Producto entity, short usuarioId) => Services.Catalogs.SaveProductoAsync(entity, usuarioId);
-    protected override Task DeleteByKeyAsync(string key) => Services.Catalogs.DeleteProductoAsync(key);
+    protected override Task DeleteByKeyAsync(string key, short actorId) => Services.Catalogs.DeleteProductoAsync(key, actorId);
     protected override string GetItemKey(Producto item) => item.Codigo;
     protected override void SetKeyEditable(bool editable) => _txtCodigo.ReadOnly = !editable;
     protected override void ClearInputs() => _txtCodigo.Text = _txtDescrip.Text = string.Empty;
     protected override void BindItem(Producto item) { _txtCodigo.Text = item.Codigo; _txtDescrip.Text = item.Descripcion; }
-    protected override Producto BuildEntityFromInputs() => new() { Codigo = _txtCodigo.Text.Trim(), Descripcion = _txtDescrip.Text.Trim() };
+    protected override Producto BuildEntityFromInputs() => new()
+    {
+        Codigo = _txtCodigo.Text.Trim(),
+        Descripcion = _txtDescrip.Text.Trim(),
+        UsuarioIngreso = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.UsuarioIngreso : (Services.UsuarioActual?.Id ?? 0),
+        Activo = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.Activo : true
+    };
     protected override string? ValidateInputs() => string.IsNullOrWhiteSpace(_txtCodigo.Text) || string.IsNullOrWhiteSpace(_txtDescrip.Text)
         ? "Debe ingresar el código y la descripción del producto." : null;
     protected override Producto? ShowLookupDialog(IReadOnlyList<Producto> items)
@@ -300,14 +338,23 @@ public sealed class OrigenesForm : CatalogCrudBaseForm<Origen>
         _txtDescrip = AddTextBox(160, 62, 355, 40, CharacterCasing.Upper);
     }
 
+    protected override string CatalogEntityKind => "ORIGEN";
+    protected override bool GetItemActivo(Origen item) => item.Activo;
+    protected override string GetItemSearchText(Origen item) => $"{item.Codigo} {item.Descripcion}";
     protected override Task<List<Origen>> FetchAllAsync() => Services.Catalogs.GetOrigenesAsync();
     protected override Task PersistEntityAsync(Origen entity, short usuarioId) => Services.Catalogs.SaveOrigenAsync(entity, usuarioId);
-    protected override Task DeleteByKeyAsync(string key) => Services.Catalogs.DeleteOrigenAsync(key);
+    protected override Task DeleteByKeyAsync(string key, short actorId) => Services.Catalogs.DeleteOrigenAsync(key, actorId);
     protected override string GetItemKey(Origen item) => item.Codigo;
     protected override void SetKeyEditable(bool editable) => _txtCodigo.ReadOnly = !editable;
     protected override void ClearInputs() => _txtCodigo.Text = _txtDescrip.Text = string.Empty;
     protected override void BindItem(Origen item) { _txtCodigo.Text = item.Codigo; _txtDescrip.Text = item.Descripcion; }
-    protected override Origen BuildEntityFromInputs() => new() { Codigo = _txtCodigo.Text.Trim(), Descripcion = _txtDescrip.Text.Trim() };
+    protected override Origen BuildEntityFromInputs() => new()
+    {
+        Codigo = _txtCodigo.Text.Trim(),
+        Descripcion = _txtDescrip.Text.Trim(),
+        UsuarioIngreso = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.UsuarioIngreso : (Services.UsuarioActual?.Id ?? 0),
+        Activo = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.Activo : true
+    };
     protected override string? ValidateInputs() => string.IsNullOrWhiteSpace(_txtCodigo.Text) || string.IsNullOrWhiteSpace(_txtDescrip.Text)
         ? "Debe ingresar código y descripción de origen." : null;
     protected override Origen? ShowLookupDialog(IReadOnlyList<Origen> items)
@@ -331,14 +378,23 @@ public sealed class DestinosForm : CatalogCrudBaseForm<Destino>
         _txtDescrip = AddTextBox(160, 62, 355, 40, CharacterCasing.Upper);
     }
 
+    protected override string CatalogEntityKind => "DESTINO";
+    protected override bool GetItemActivo(Destino item) => item.Activo;
+    protected override string GetItemSearchText(Destino item) => $"{item.Codigo} {item.Descripcion}";
     protected override Task<List<Destino>> FetchAllAsync() => Services.Catalogs.GetDestinosAsync();
     protected override Task PersistEntityAsync(Destino entity, short usuarioId) => Services.Catalogs.SaveDestinoAsync(entity, usuarioId);
-    protected override Task DeleteByKeyAsync(string key) => Services.Catalogs.DeleteDestinoAsync(key);
+    protected override Task DeleteByKeyAsync(string key, short actorId) => Services.Catalogs.DeleteDestinoAsync(key, actorId);
     protected override string GetItemKey(Destino item) => item.Codigo;
     protected override void SetKeyEditable(bool editable) => _txtCodigo.ReadOnly = !editable;
     protected override void ClearInputs() => _txtCodigo.Text = _txtDescrip.Text = string.Empty;
     protected override void BindItem(Destino item) { _txtCodigo.Text = item.Codigo; _txtDescrip.Text = item.Descripcion; }
-    protected override Destino BuildEntityFromInputs() => new() { Codigo = _txtCodigo.Text.Trim(), Descripcion = _txtDescrip.Text.Trim() };
+    protected override Destino BuildEntityFromInputs() => new()
+    {
+        Codigo = _txtCodigo.Text.Trim(),
+        Descripcion = _txtDescrip.Text.Trim(),
+        UsuarioIngreso = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.UsuarioIngreso : (Services.UsuarioActual?.Id ?? 0),
+        Activo = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.Activo : true
+    };
     protected override string? ValidateInputs() => string.IsNullOrWhiteSpace(_txtCodigo.Text) || string.IsNullOrWhiteSpace(_txtDescrip.Text)
         ? "Debe ingresar código y descripción de destino." : null;
     protected override Destino? ShowLookupDialog(IReadOnlyList<Destino> items)
@@ -363,6 +419,12 @@ public sealed class ChoferesForm : CatalogCrudBaseForm<Chofer>
         _txtDv = AddTextBox(304, 20, 38, 1, CharacterCasing.Upper);
         _txtRut.Leave += (_, _) =>
         {
+            (string rutNum, string dvParsed) = ChileanValidators.SepararRut(_txtRut.Text);
+            if (!string.IsNullOrEmpty(rutNum))
+            {
+                _txtRut.Text = rutNum;
+                if (!string.IsNullOrEmpty(dvParsed) && string.IsNullOrWhiteSpace(_txtDv.Text)) _txtDv.Text = dvParsed;
+            }
             string dv = ChileanValidators.CalcularDigitoVerificador(_txtRut.Text);
             if (!string.IsNullOrEmpty(dv) && string.IsNullOrWhiteSpace(_txtDv.Text)) _txtDv.Text = dv;
         };
@@ -370,14 +432,28 @@ public sealed class ChoferesForm : CatalogCrudBaseForm<Chofer>
         _txtNombre = AddTextBox(140, 62, 390, 45, CharacterCasing.Upper);
     }
 
+    protected override string CatalogEntityKind => "CHOFER";
+    protected override bool GetItemActivo(Chofer item) => item.Activo;
+    protected override string GetItemSearchText(Chofer item) => $"{item.Rut}-{item.Digito} {item.Nombre}";
     protected override Task<List<Chofer>> FetchAllAsync() => Services.Catalogs.GetChoferesAsync();
     protected override Task PersistEntityAsync(Chofer entity, short usuarioId) => Services.Catalogs.SaveChoferAsync(entity, usuarioId);
-    protected override Task DeleteByKeyAsync(string key) => Services.Catalogs.DeleteChoferAsync(key);
+    protected override Task DeleteByKeyAsync(string key, short actorId) => Services.Catalogs.DeleteChoferAsync(key, actorId);
     protected override string GetItemKey(Chofer item) => item.Rut;
     protected override void SetKeyEditable(bool editable) => _txtRut.ReadOnly = !editable;
     protected override void ClearInputs() => _txtRut.Text = _txtDv.Text = _txtNombre.Text = string.Empty;
     protected override void BindItem(Chofer item) { _txtRut.Text = item.Rut; _txtDv.Text = item.Digito; _txtNombre.Text = item.Nombre; }
-    protected override Chofer BuildEntityFromInputs() => new() { Rut = _txtRut.Text.Trim(), Digito = _txtDv.Text.Trim().ToUpperInvariant(), Nombre = _txtNombre.Text.Trim() };
+    protected override Chofer BuildEntityFromInputs()
+    {
+        (string rutNum, string dvParsed) = ChileanValidators.SepararRut(_txtRut.Text);
+        return new()
+        {
+            Rut = string.IsNullOrEmpty(rutNum) ? _txtRut.Text.Trim() : rutNum,
+            Digito = (string.IsNullOrWhiteSpace(_txtDv.Text) ? dvParsed : _txtDv.Text).Trim().ToUpperInvariant(),
+            Nombre = _txtNombre.Text.Trim(),
+            UsuarioIngreso = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.UsuarioIngreso : (Services.UsuarioActual?.Id ?? 0),
+            Activo = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.Activo : true
+        };
+    }
     protected override string? ValidateInputs()
     {
         if (string.IsNullOrWhiteSpace(_txtRut.Text) || string.IsNullOrWhiteSpace(_txtNombre.Text)) return "Debe ingresar RUT y nombre del chofer.";
@@ -409,6 +485,12 @@ public sealed class TransportistasForm : CatalogCrudBaseForm<Transportista>
         _txtDv = AddTextBox(314, 18, 38, 1, CharacterCasing.Upper);
         _txtRut.Leave += (_, _) =>
         {
+            (string rutNum, string dvParsed) = ChileanValidators.SepararRut(_txtRut.Text);
+            if (!string.IsNullOrEmpty(rutNum))
+            {
+                _txtRut.Text = rutNum;
+                if (!string.IsNullOrEmpty(dvParsed) && string.IsNullOrWhiteSpace(_txtDv.Text)) _txtDv.Text = dvParsed;
+            }
             string dv = ChileanValidators.CalcularDigitoVerificador(_txtRut.Text);
             if (!string.IsNullOrEmpty(dv) && string.IsNullOrWhiteSpace(_txtDv.Text)) _txtDv.Text = dv;
         };
@@ -424,9 +506,12 @@ public sealed class TransportistasForm : CatalogCrudBaseForm<Transportista>
         _txtFax = AddTextBox(390, 162, 180, 25);
     }
 
+    protected override string CatalogEntityKind => "TRANSP";
+    protected override bool GetItemActivo(Transportista item) => item.Activo;
+    protected override string GetItemSearchText(Transportista item) => $"{item.Rut}-{item.Digito} {item.Nombre} {item.Ciudad}";
     protected override Task<List<Transportista>> FetchAllAsync() => Services.Catalogs.GetTransportistasAsync();
     protected override Task PersistEntityAsync(Transportista entity, short usuarioId) => Services.Catalogs.SaveTransportistaAsync(entity, usuarioId);
-    protected override Task DeleteByKeyAsync(string key) => Services.Catalogs.DeleteTransportistaAsync(key);
+    protected override Task DeleteByKeyAsync(string key, short actorId) => Services.Catalogs.DeleteTransportistaAsync(key, actorId);
     protected override string GetItemKey(Transportista item) => item.Rut;
     protected override void SetKeyEditable(bool editable) => _txtRut.ReadOnly = !editable;
     protected override void ClearInputs() => _txtRut.Text = _txtDv.Text = _txtNombre.Text = _txtDir.Text = _txtCiudad.Text = _txtTel.Text = _txtFax.Text = string.Empty;
@@ -435,11 +520,22 @@ public sealed class TransportistasForm : CatalogCrudBaseForm<Transportista>
         _txtRut.Text = item.Rut; _txtDv.Text = item.Digito; _txtNombre.Text = item.Nombre;
         _txtDir.Text = item.Direccion; _txtCiudad.Text = item.Ciudad; _txtTel.Text = item.Telefono; _txtFax.Text = item.Fax;
     }
-    protected override Transportista BuildEntityFromInputs() => new()
+    protected override Transportista BuildEntityFromInputs()
     {
-        Rut = _txtRut.Text.Trim(), Digito = _txtDv.Text.Trim().ToUpperInvariant(), Nombre = _txtNombre.Text.Trim(),
-        Direccion = _txtDir.Text.Trim(), Ciudad = _txtCiudad.Text.Trim(), Telefono = _txtTel.Text.Trim(), Fax = _txtFax.Text.Trim()
-    };
+        (string rutNum, string dvParsed) = ChileanValidators.SepararRut(_txtRut.Text);
+        return new()
+        {
+            Rut = string.IsNullOrEmpty(rutNum) ? _txtRut.Text.Trim() : rutNum,
+            Digito = (string.IsNullOrWhiteSpace(_txtDv.Text) ? dvParsed : _txtDv.Text).Trim().ToUpperInvariant(),
+            Nombre = _txtNombre.Text.Trim(),
+            Direccion = _txtDir.Text.Trim(),
+            Ciudad = _txtCiudad.Text.Trim(),
+            Telefono = _txtTel.Text.Trim(),
+            Fax = _txtFax.Text.Trim(),
+            UsuarioIngreso = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.UsuarioIngreso : (Services.UsuarioActual?.Id ?? 0),
+            Activo = (!IsNewRecord && CurrentItem is not null) ? CurrentItem.Activo : true
+        };
+    }
     protected override string? ValidateInputs()
     {
         if (string.IsNullOrWhiteSpace(_txtRut.Text) || string.IsNullOrWhiteSpace(_txtNombre.Text)) return "Debe ingresar RUT y nombre del transportista.";

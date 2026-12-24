@@ -48,9 +48,9 @@ public sealed class ChangePasswordForm : Form
         AppTheme.StylePrimaryButton(_btnAceptar, AppIcon.Check, "Aceptar", "Guardar nueva contraseña");
         _btnAceptar.Click += (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(_txtPw1.Text) || _txtPw1.Text.Length < 4)
+            if (string.IsNullOrWhiteSpace(_txtPw1.Text) || _txtPw1.Text.Trim().Length < 6)
             {
-                MessageBox.Show(this, "La contraseña debe tener al menos 4 caracteres.", "Validación", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "La contraseña debe tener al menos 6 caracteres.", "Validación", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if (!string.Equals(_txtPw1.Text, _txtPw2.Text, StringComparison.Ordinal))

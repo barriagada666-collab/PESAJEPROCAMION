@@ -25,10 +25,10 @@ public sealed class SplitTicketDialog : Form
     private readonly NumericUpDown _numNeto2 = new() { Minimum = 1, ReadOnly = true, ThousandsSeparator = true };
     private readonly CheckBox _chkManualWeights = new();
 
-    private readonly NumericUpDown _numBruto1 = new() { Minimum = 0, Maximum = 400_000, ThousandsSeparator = true };
-    private readonly NumericUpDown _numTara1 = new() { Minimum = 0, Maximum = 400_000, ThousandsSeparator = true };
-    private readonly NumericUpDown _numBruto2 = new() { Minimum = 0, Maximum = 400_000, ThousandsSeparator = true };
-    private readonly NumericUpDown _numTara2 = new() { Minimum = 0, Maximum = 400_000, ThousandsSeparator = true };
+    private readonly NumericUpDown _numBruto1 = new() { Minimum = 0, Maximum = 999_999, ThousandsSeparator = true };
+    private readonly NumericUpDown _numTara1 = new() { Minimum = 0, Maximum = 999_999, ThousandsSeparator = true };
+    private readonly NumericUpDown _numBruto2 = new() { Minimum = 0, Maximum = 999_999, ThousandsSeparator = true };
+    private readonly NumericUpDown _numTara2 = new() { Minimum = 0, Maximum = 999_999, ThousandsSeparator = true };
 
     private readonly CheckBox _chkAutoFolio = new() { Checked = true };
     private readonly NumericUpDown _numNewFolio = new() { Minimum = 1, Maximum = 99_999_999, Enabled = false };
@@ -39,6 +39,7 @@ public sealed class SplitTicketDialog : Form
     private readonly CheckBox _chkProportionalFardos = new() { Checked = true };
     private readonly CheckBox _chkConfirmCustomFardos = new();
     private bool _suppressSync;
+    private bool _isSaving;
 
     public SplitTicketDialog(AppServices services, Pesaje source)
     {
@@ -392,10 +393,10 @@ public sealed class SplitTicketDialog : Form
             _numNeto2.Value = n2;
             if (!_chkManualWeights.Checked)
             {
-                _numBruto1.Value = Math.Clamp(b1, 0, 400_000);
-                _numTara1.Value = Math.Clamp(t1, 0, 400_000);
-                _numBruto2.Value = Math.Clamp(b2, 0, 400_000);
-                _numTara2.Value = Math.Clamp(t2, 0, 400_000);
+                _numBruto1.Value = Math.Clamp(b1, 0, 999_999);
+                _numTara1.Value = Math.Clamp(t1, 0, 999_999);
+                _numBruto2.Value = Math.Clamp(b2, 0, 999_999);
+                _numTara2.Value = Math.Clamp(t2, 0, 999_999);
             }
             if (_chkProportionalFardos.Checked)
             {
@@ -510,6 +511,10 @@ public sealed class SplitTicketDialog : Form
 
     private async Task ConfirmSplitAsync()
     {
+        if (_isSaving)
+        {
+            return;
+        }
         if (!PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.AgregarRegistro) ||
             !PermissionService.EstaAutorizado(_services.UsuarioActual, AccionAutorizacion.ModificarRegistro))
         {
@@ -525,9 +530,18 @@ public sealed class SplitTicketDialog : Form
 
         int n1 = (int)_numNeto1.Value;
         int n2 = (int)_numNeto2.Value;
+        int b1 = (int)_numBruto1.Value;
+        int t1 = (int)_numTara1.Value;
+        int b2 = (int)_numBruto2.Value;
+        int t2 = (int)_numTara2.Value;
         if (n1 <= 0 || n2 <= 0 || n1 + n2 != _origNeto)
         {
             MessageBox.Show(this, $"La suma Neto 1 ({n1:N0}) + Neto 2 ({n2:N0}) debe ser igual a {_origNeto:N0} kg.", "Validación", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (Math.Abs(b1 - t1) != n1 || Math.Abs(b2 - t2) != n2)
+        {
+            MessageBox.Show(this, "Los valores |Bruto - Tara| ingresados deben coincidir exactamente con Neto Parte 1 y Neto Parte 2.", "Validación de Pesos", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -547,6 +561,7 @@ public sealed class SplitTicketDialog : Form
         }
 
         int? customNew = _chkAutoFolio.Checked ? null : (int)_numNewFolio.Value;
+        _isSaving = true;
         try
         {
             Result = await _services.Weighing.SplitTicketAsync(new TicketSplitRequest
@@ -554,10 +569,10 @@ public sealed class SplitTicketDialog : Form
                 OriginalFolio = _source.FolioPesaje,
                 NetoParte1 = n1,
                 NetoParte2 = n2,
-                BrutoParte1 = (int)_numBruto1.Value,
-                TaraParte1 = (int)_numTara1.Value,
-                BrutoParte2 = (int)_numBruto2.Value,
-                TaraParte2 = (int)_numTara2.Value,
+                BrutoParte1 = b1,
+                TaraParte1 = t1,
+                BrutoParte2 = b2,
+                TaraParte2 = t2,
                 FardosParte1 = f1,
                 FardosParte2 = f2,
                 ConfirmarFardosPersonalizados = _chkConfirmCustomFardos.Checked,
@@ -578,6 +593,10 @@ public sealed class SplitTicketDialog : Form
         {
             AppLogger.Error("SplitTicketDialog.ConfirmSplitAsync", $"Error dividiendo folio {_source.FolioPesaje:D6}", ex);
             MessageBox.Show(this, $"No se pudo dividir el ticket:\r\n{ex.Message}", "Error al Dividir", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _isSaving = false;
         }
     }
 }

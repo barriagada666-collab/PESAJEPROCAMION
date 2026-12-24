@@ -53,6 +53,15 @@ public sealed class ConfiguracionSistema
     public double DstDownFactor { get; set; } = 1.0;
     public int[] Offsets { get; set; } = new int[7];
     public int[] Calibraciones { get; set; } = new int[7];
+
+    /// <summary>Crea una copia independiente de la configuración para pruebas temporales sin mutar el estado activo.</summary>
+    public ConfiguracionSistema Clone()
+    {
+        var copy = (ConfiguracionSistema)MemberwiseClone();
+        copy.Offsets = (int[])Offsets.Clone();
+        copy.Calibraciones = (int[])Calibraciones.Clone();
+        return copy;
+    }
 }
 
 /// <summary>Folios globales del sistema.</summary>
@@ -106,6 +115,7 @@ public sealed class Cliente
     public string Telefono { get; set; } = string.Empty;
     public string Fax { get; set; } = string.Empty;
     public string Casilla { get; set; } = string.Empty;
+    public bool Activo { get; set; } = true;
     public short UsuarioIngreso { get; set; }
     public short UsuarioModificacion { get; set; }
 }
@@ -114,6 +124,7 @@ public sealed class Producto
 {
     public string Codigo { get; set; } = string.Empty;
     public string Descripcion { get; set; } = string.Empty;
+    public bool Activo { get; set; } = true;
     public short UsuarioIngreso { get; set; }
     public short UsuarioModificacion { get; set; }
 }
@@ -122,6 +133,7 @@ public sealed class Origen
 {
     public string Codigo { get; set; } = string.Empty;
     public string Descripcion { get; set; } = string.Empty;
+    public bool Activo { get; set; } = true;
     public short UsuarioIngreso { get; set; }
     public short UsuarioModificacion { get; set; }
 }
@@ -130,6 +142,7 @@ public sealed class Destino
 {
     public string Codigo { get; set; } = string.Empty;
     public string Descripcion { get; set; } = string.Empty;
+    public bool Activo { get; set; } = true;
     public short UsuarioIngreso { get; set; }
     public short UsuarioModificacion { get; set; }
 }
@@ -139,6 +152,7 @@ public sealed class Chofer
     public string Rut { get; set; } = string.Empty;
     public string Digito { get; set; } = string.Empty;
     public string Nombre { get; set; } = string.Empty;
+    public bool Activo { get; set; } = true;
     public short UsuarioIngreso { get; set; }
     public short UsuarioModificacion { get; set; }
 }
@@ -152,6 +166,7 @@ public sealed class Transportista
     public string Ciudad { get; set; } = string.Empty;
     public string Telefono { get; set; } = string.Empty;
     public string Fax { get; set; } = string.Empty;
+    public bool Activo { get; set; } = true;
     public short UsuarioIngreso { get; set; }
     public short UsuarioModificacion { get; set; }
 }
@@ -170,6 +185,7 @@ public sealed class Camion
     public bool TaraRegistrada { get; set; }
     public DateTime? FechaTaraRegistrada { get; set; }
     public short DiasValidez { get; set; }
+    public bool Activo { get; set; } = true;
     public short UsuarioIngreso { get; set; }
     public short UsuarioModificacion { get; set; }
 }

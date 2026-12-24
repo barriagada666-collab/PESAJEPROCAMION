@@ -183,6 +183,14 @@ public sealed class StressAndPerformanceTests
                     {
                         logs.CreateControl();
                     }
+                    using (var help = new ManualHelpDialog())
+                    {
+                        help.CreateControl();
+                    }
+                    using (var inicio = new PesajeProCamion.App.UI.Main.InicioWorkspaceControl(services, _ => { }, () => Task.CompletedTask, () => Task.CompletedTask, () => Task.CompletedTask))
+                    {
+                        inicio.CreateControl();
+                    }
                 }
 
                 // Warmup cycle so static fonts/icons/caches initialize before baseline snapshot

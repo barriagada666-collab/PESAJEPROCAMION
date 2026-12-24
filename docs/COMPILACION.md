@@ -10,8 +10,8 @@
 
 ```powershell
 dotnet restore PesajeProCamion.sln
-dotnet build PesajeProCamion.sln -c Debug
-dotnet build PesajeProCamion.sln -c Release
+dotnet build PesajeProCamion.sln -c Debug -p:TreatWarningsAsErrors=true
+dotnet build PesajeProCamion.sln -c Release -p:TreatWarningsAsErrors=true
 dotnet test PesajeProCamion.sln -c Debug --no-build
 dotnet test PesajeProCamion.sln -c Release --no-build
 ```
@@ -19,10 +19,12 @@ dotnet test PesajeProCamion.sln -c Release --no-build
 ## Publicación Autocontenida (Zero-Dependencias)
 
 ### 1. Edición Portable Single-File (`win-x64`)
-No requiere .NET instalado ni permisos de administrador en el equipo cliente. Guarda `appsettings.json` y carpeta `Logs\` junto al ejecutable al activar `portable.flag`:
+No requiere .NET instalado ni permisos de administrador en el equipo cliente. Con `portable.flag` junto al ejecutable, guarda `appsettings.json` y carpeta `Logs\` en el directorio del binario:
 
 ```powershell
 dotnet publish src\PesajeProCamion.App\PesajeProCamion.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish\portable-win-x64
+Set-Content -Path publish\portable-win-x64\portable.flag -Value "PesajeProCamion Portable Mode"
+Compress-Archive -Path publish\portable-win-x64\* -DestinationPath installer\Output\PesajeProCamion_Portable_v3.0.0_win-x64.zip -Force
 ```
 
 ### 2. Edición Estándar + Instalador Inno Setup 7
@@ -32,5 +34,5 @@ dotnet publish src\PesajeProCamion.App\PesajeProCamion.App.csproj -c Release -r 
 ```
 
 Artefactos resultantes en `installer\Output\`:
-- `PesajeProCamion_Setup_v2.5.1.exe` (Instalador moderno Inno Setup 7 autocontenido)
-- `PesajeProCamion_Portable_v2.5.1_win-x64.zip` (Paquete portable ejecutable sin instalación)
+- `PesajeProCamion_Setup_v3.0.0.exe` (Instalador moderno Inno Setup 7 autocontenido)
+- `PesajeProCamion_Portable_v3.0.0_win-x64.zip` (Paquete portable ejecutable sin instalación)

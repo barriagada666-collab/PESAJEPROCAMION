@@ -47,7 +47,7 @@ public sealed class TicketEditorDialog : Form
     private readonly TextBox _txtTransp = new() { MaxLength = 10 };
     private readonly TextBox _txtChofer = new() { MaxLength = 35 };
     private readonly TextBox _txtGuia = new() { MaxLength = 50, CharacterCasing = CharacterCasing.Upper };
-    private readonly NumericUpDown _numNetoInf = new() { Maximum = 200_000, ThousandsSeparator = true };
+    private readonly NumericUpDown _numNetoInf = new() { Maximum = 999_999, ThousandsSeparator = true };
     private readonly NumericUpDown _numFardos = new() { Minimum = 0, Maximum = 999_999, ThousandsSeparator = true };
     private readonly CheckBox _chkMostrarFardos = new();
     private readonly Label _lblFardos = new();
@@ -57,9 +57,9 @@ public sealed class TicketEditorDialog : Form
     private readonly DateTimePicker _dtFechaSal = new() { Format = DateTimePickerFormat.Short };
     private readonly TextBox _txtHoraSal = new() { MaxLength = 5 };
 
-    private readonly NumericUpDown _numBruto = new() { Maximum = 200_000, ThousandsSeparator = true };
-    private readonly NumericUpDown _numTara = new() { Maximum = 200_000, ThousandsSeparator = true };
-    private readonly NumericUpDown _numNeto = new() { Maximum = 200_000, ThousandsSeparator = true };
+    private readonly NumericUpDown _numBruto = new() { Maximum = 999_999, ThousandsSeparator = true };
+    private readonly NumericUpDown _numTara = new() { Maximum = 999_999, ThousandsSeparator = true };
+    private readonly NumericUpDown _numNeto = new() { Maximum = 999_999, ThousandsSeparator = true };
     private readonly CheckBox _chkAutoNeto = new();
     private readonly CheckBox _chkTaraReg = new();
     private readonly CheckBox _chkAnulado = new();
@@ -337,7 +337,7 @@ public sealed class TicketEditorDialog : Form
     {
         var btn = new Button { Location = new Point(x, y), Size = new Size(30, 26) };
         AppTheme.StyleSecondaryButton(btn, AppIcon.Search, string.Empty, tooltip, null, _tt);
-        btn.Click += async (_, _) => await onClick();
+        btn.Click += async (_, _) => await AppTheme.SafeLoadAsync(this, "Buscar en catálogo", onClick);
         parent.Controls.Add(btn);
     }
 
@@ -357,30 +357,40 @@ public sealed class TicketEditorDialog : Form
         _txtTransp.Text = _pesaje.Transportista;
         _txtChofer.Text = _pesaje.Chofer;
         _txtGuia.Text = _pesaje.GuiaDespacho;
-        _numNetoInf.Value = Math.Clamp(_pesaje.NetoInformado, 0, 200_000);
+        _numNetoInf.Value = Math.Clamp(_pesaje.NetoInformado, 0, 999_999);
         _numFardos.Value = Math.Clamp(_pesaje.Fardos, 0, 999_999);
         _chkMostrarFardos.Checked = _services.TicketFields.MostrarFardos;
         _lblFardos.Visible = _chkMostrarFardos.Checked;
         _numFardos.Visible = _chkMostrarFardos.Checked;
         _dtFechaIng.Value = _pesaje.FechaIngreso > DateTime.MinValue ? _pesaje.FechaIngreso : DateTime.Today;
         _txtHoraIng.Text = string.IsNullOrWhiteSpace(_pesaje.HoraIngreso) ? DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) : _pesaje.HoraIngreso;
-        _dtFechaSal.Value = _pesaje.FechaSalida > DateTime.MinValue ? _pesaje.FechaSalida : DateTime.Today;
-        _txtHoraSal.Text = string.IsNullOrWhiteSpace(_pesaje.HoraSalida) ? DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) : _pesaje.HoraSalida;
+        _dtFechaSal.Value = _mode == TicketEditorMode.CompleteInProcess
+            ? DateTime.Today
+            : (_pesaje.FechaSalida > DateTime.MinValue ? _pesaje.FechaSalida : DateTime.Today);
+        _txtHoraSal.Text = _mode == TicketEditorMode.CompleteInProcess
+            ? DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture)
+            : (string.IsNullOrWhiteSpace(_pesaje.HoraSalida) ? DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) : _pesaje.HoraSalida);
         _suppressNetoSync = true;
         try
         {
-            _numBruto.Value = Math.Clamp(_pesaje.Bruto, 0, 200_000);
-            _numTara.Value = Math.Clamp(_pesaje.Tara, 0, 200_000);
+            _numBruto.Value = Math.Clamp(_pesaje.Bruto, 0, 999_999);
+            _numTara.Value = Math.Clamp(_pesaje.Tara, 0, 999_999);
             int autoNeto = WeighingCalculator.CalcularNeto((int)_numBruto.Value, (int)_numTara.Value);
             bool hasManualNeto = _mode == TicketEditorMode.EditHistorical && !_pesaje.Anulado && _pesaje.Neto != autoNeto;
             _chkAutoNeto.Checked = !hasManualNeto;
-            _numNeto.Value = _pesaje.Anulado ? 0 : Math.Clamp(hasManualNeto ? _pesaje.Neto : autoNeto, 0, 200_000);
+            _numNeto.Value = _pesaje.Anulado ? 0 : Math.Clamp(hasManualNeto ? _pesaje.Neto : autoNeto, 0, 999_999);
         }
         finally
         {
             _suppressNetoSync = false;
         }
         _chkTaraReg.Checked = _pesaje.TaraRegistrada;
+        if (_mode == TicketEditorMode.EditInProcess)
+        {
+            _chkTaraReg.Visible = false;
+            _txtObs2.Enabled = false;
+            _tt.SetToolTip(_txtObs2, "Los tickets En Proceso en tránsito solo almacenan Observación 1.");
+        }
         _chkAnulado.Checked = _pesaje.Anulado;
         _txtObs1.Text = _pesaje.Observacion1;
         _txtObs2.Text = _pesaje.Observacion2;
@@ -563,7 +573,7 @@ public sealed class TicketEditorDialog : Form
 
                 case TicketEditorMode.CompleteInProcess:
                     _pesaje.UsuarioSalida = actorId;
-                    _pesaje.FolioPesaje = await _services.Weighing.CompletarPesajeAsync(_pesaje);
+                    _pesaje.FolioPesaje = await _services.Weighing.CompletarPesajeAsync(_pesaje, preserveManualNeto: !_chkAutoNeto.Checked);
                     break;
             }
 
@@ -584,7 +594,7 @@ public sealed class TicketEditorDialog : Form
 
     private static Pesaje ClonePesaje(Pesaje p) => new()
     {
-        FolioPesaje = p.FolioPesaje, Patente = p.Patente, Acoplado = p.Acoplado,
+        FolioPesaje = p.FolioPesaje, FolioOrigen = p.FolioOrigen, Patente = p.Patente, Acoplado = p.Acoplado,
         FolioPesajeMop = p.FolioPesajeMop, Producto = p.Producto, NombreProducto = p.NombreProducto,
         Cliente = p.Cliente, NombreCliente = p.NombreCliente, Origen = p.Origen, NombreOrigen = p.NombreOrigen,
         Destino = p.Destino, NombreDestino = p.NombreDestino, GuiaDespacho = p.GuiaDespacho,
@@ -602,7 +612,7 @@ public sealed class TicketEditorDialog : Form
 
     private async Task PickCamionAsync()
     {
-        List<Camion> list = await _services.Catalogs.GetCamionesAsync();
+        List<Camion> list = await _services.Catalogs.GetCamionesAsync(null, soloActivos: true);
         using var dlg = new CatalogLookupDialog<Camion>("Seleccionar Camión", list, c => $"{c.Patente} {c.Acoplado}", ("Patente", c => c.Patente, 90), ("Acoplado", c => c.Acoplado, 80), ("Tara", c => $"{c.Tara:N0}", 85));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null)
         {
@@ -615,35 +625,35 @@ public sealed class TicketEditorDialog : Form
 
     private async Task PickClienteAsync()
     {
-        List<Cliente> list = await _services.Catalogs.GetClientesAsync();
+        List<Cliente> list = await _services.Catalogs.GetClientesAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Cliente>("Seleccionar Cliente", list, c => $"{c.Rut} {c.Nombre}", ("RUT", c => $"{c.Rut}-{c.Digito}", 90), ("Nombre", c => c.Nombre, 220));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null) _txtCliente.Text = dlg.SelectedItem.Rut;
     }
 
     private async Task PickProductoAsync()
     {
-        List<Producto> list = await _services.Catalogs.GetProductosAsync();
+        List<Producto> list = await _services.Catalogs.GetProductosAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Producto>("Seleccionar Producto", list, p => $"{p.Codigo} {p.Descripcion}", ("Código", p => p.Codigo, 90), ("Descripción", p => p.Descripcion, 260));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null) _txtProducto.Text = dlg.SelectedItem.Codigo;
     }
 
     private async Task PickOrigenAsync()
     {
-        List<Origen> list = await _services.Catalogs.GetOrigenesAsync();
+        List<Origen> list = await _services.Catalogs.GetOrigenesAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Origen>("Seleccionar Origen / Proveedor", list, o => $"{o.Codigo} {o.Descripcion}", ("Código", o => o.Codigo, 80), ("Descripción", o => o.Descripcion, 260));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null) _txtOrigen.Text = dlg.SelectedItem.Codigo;
     }
 
     private async Task PickDestinoAsync()
     {
-        List<Destino> list = await _services.Catalogs.GetDestinosAsync();
+        List<Destino> list = await _services.Catalogs.GetDestinosAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Destino>("Seleccionar Destino", list, d => $"{d.Codigo} {d.Descripcion}", ("Código", d => d.Codigo, 80), ("Descripción", d => d.Descripcion, 260));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null) _txtDestino.Text = dlg.SelectedItem.Codigo;
     }
 
     private async Task PickTranspAsync()
     {
-        List<Transportista> list = await _services.Catalogs.GetTransportistasAsync();
+        List<Transportista> list = await _services.Catalogs.GetTransportistasAsync(soloActivos: true);
         using var dlg = new CatalogLookupDialog<Transportista>("Seleccionar Transportista", list, t => $"{t.Rut} {t.Nombre}", ("RUT", t => t.Rut, 95), ("Nombre", t => t.Nombre, 240));
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedItem is not null) _txtTransp.Text = dlg.SelectedItem.Rut;
     }

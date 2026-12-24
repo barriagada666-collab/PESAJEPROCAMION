@@ -142,20 +142,33 @@ public static partial class AppLogger
         bool shouldWriteToDisk = true;
         lock (SyncLock)
         {
-            if (Entries.Count > 0)
+            int matchIdx = -1;
+            int searchFloor = Math.Max(0, Entries.Count - 12);
+            for (int i = Entries.Count - 1; i >= searchFloor; i--)
             {
-                AppLogEntry tail = Entries[^1];
-                if (tail.Level == level &&
-                    string.Equals(tail.Source, cleanSource, StringComparison.Ordinal) &&
-                    string.Equals(tail.Message, cleanMessage, StringComparison.Ordinal) &&
-                    string.Equals(tail.Detail, cleanDetail, StringComparison.Ordinal) &&
-                    (now - tail.Timestamp) <= DeduplicationWindow)
+                AppLogEntry cand = Entries[i];
+                if ((now - cand.Timestamp) > DeduplicationWindow)
                 {
-                    entry = tail with { Timestamp = now, RepeatCount = tail.RepeatCount + 1 };
-                    Entries[^1] = entry;
-                    shouldWriteToDisk = entry.RepeatCount % 10 == 0;
-                    goto PersistAndEmit;
+                    break;
                 }
+                if (cand.Level == level &&
+                    string.Equals(cand.Source, cleanSource, StringComparison.Ordinal) &&
+                    string.Equals(cand.Message, cleanMessage, StringComparison.Ordinal) &&
+                    string.Equals(cand.Detail, cleanDetail, StringComparison.Ordinal))
+                {
+                    matchIdx = i;
+                    break;
+                }
+            }
+
+            if (matchIdx >= 0)
+            {
+                AppLogEntry prev = Entries[matchIdx];
+                entry = prev with { Timestamp = now, RepeatCount = prev.RepeatCount + 1 };
+                Entries.RemoveAt(matchIdx);
+                Entries.Add(entry);
+                shouldWriteToDisk = entry.RepeatCount % 10 == 0;
+                goto PersistAndEmit;
             }
 
             entry = new AppLogEntry(now, level, cleanSource, cleanMessage, cleanDetail, effectiveCorr, 1);

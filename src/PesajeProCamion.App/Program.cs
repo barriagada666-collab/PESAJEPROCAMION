@@ -36,7 +36,7 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         RegisterGlobalExceptionHandlers();
-        AppLogger.Info("Startup", $"Iniciando PesajeProCamion v2.5.1 (TestMode={testMode}, Portable={AppConfigStore.IsPortableMode}).");
+        AppLogger.Info("Startup", $"Iniciando PesajeProCamion {AppVersionInfo.Tag} (TestMode={testMode}, Portable={AppConfigStore.IsPortableMode}).");
 
         using var singleUiMutex = !testMode
             ? new Mutex(true, @"Local\PesajeProCamion_ActiveUiSession", out bool isPrimaryUiInstance)

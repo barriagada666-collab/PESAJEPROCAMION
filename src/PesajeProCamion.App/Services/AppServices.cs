@@ -14,7 +14,7 @@ public sealed class AppServices : IDisposable
         ArgumentNullException.ThrowIfNull(settings);
         DatabaseSettings = settings;
         TestMode = testMode;
-        SessionFactory = new DatabaseSessionFactory(settings);
+        SessionFactory = new DatabaseSessionFactory(settings) { CurrentUserProvider = () => UsuarioActual };
         Catalogs = new CatalogRepository(SessionFactory);
         Security = new SecurityRepository(SessionFactory);
         Weighing = new WeighingRepository(SessionFactory);
@@ -43,7 +43,7 @@ public sealed class AppServices : IDisposable
     {
         ArgumentNullException.ThrowIfNull(newSettings);
         DatabaseSettings = newSettings;
-        SessionFactory = new DatabaseSessionFactory(newSettings);
+        SessionFactory = new DatabaseSessionFactory(newSettings) { CurrentUserProvider = () => UsuarioActual };
         Catalogs = new CatalogRepository(SessionFactory);
         Security = new SecurityRepository(SessionFactory);
         Weighing = new WeighingRepository(SessionFactory);

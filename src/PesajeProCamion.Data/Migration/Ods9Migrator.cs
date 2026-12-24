@@ -207,9 +207,32 @@ public static class Ods9Migrator
         CancellationToken ct)
     {
         List<Dictionary<string, object?>> users = Rows(data, "DBUSUARIOS");
+        var seenUserNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int migratedCount = 0;
+        short maxUserId = 0;
         foreach (Dictionary<string, object?> r in users)
         {
-            string rawPw = Str(r, "PASS_WORD", 30, "12345");
+            short uid = Sh(r, "USUARIO");
+            if (uid > maxUserId) maxUserId = uid;
+
+            string userName = Str(r, "NOMBRE", 40).Trim().ToUpperInvariant();
+            if (string.IsNullOrEmpty(userName))
+            {
+                userName = $"USUARIO_{uid}";
+            }
+            if (!seenUserNames.Add(userName))
+            {
+                report.Findings.Add($"Usuario duplicado omitido en DBUSUARIOS durante migración: '{userName}' (ID={uid}).");
+                continue;
+            }
+
+            string rawPw = Str(r, "PASS_WORD", 30).Trim();
+            if (string.IsNullOrWhiteSpace(rawPw))
+            {
+                // Cuenta legacy sin clave definida: asignar credencial temporal fuerte aleatoria hasta reinicio administrativo
+                rawPw = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
+                report.Findings.Add($"Usuario '{userName}' sin clave en BD origen recibió credencial temporal aleatoria (restablezca su clave antes de habilitar).");
+            }
             string storedPw = hashPasswords ? PasswordHasher.HashPassword(rawPw) : rawPw;
             if (hashPasswords)
             {
@@ -224,19 +247,18 @@ public static class Ods9Migrator
                     @U, @N, @C, @PW, @AC, @MO, @AG, @EL, @IM, @CP, @IP, @IG, @SS, @PE, @JT, @UI, @UM)
                 """,
                 [
-                    ("@U", Sh(r, "USUARIO")), ("@N", Str(r, "NOMBRE", 40)), ("@C", Str(r, "CARGO", 30)),
+                    ("@U", uid), ("@N", userName), ("@C", Str(r, "CARGO", 30)),
                     ("@PW", storedPw), ("@AC", Flag(r, "ACTIVO", "1")), ("@MO", Flag(r, "MODIFICAR", "0")),
                     ("@AG", Flag(r, "AGREGAR", "0")), ("@EL", Flag(r, "ELIMINAR", "0")), ("@IM", Flag(r, "IMPRIMIR", "1")),
                     ("@CP", Flag(r, "CAMBIOPW", "1")), ("@IP", Flag(r, "INGRESOPJ", "1")), ("@IG", Flag(r, "INGRESOGT", "0")),
                     ("@SS", Flag(r, "SUPSISTEMA", "0")), ("@PE", Sh(r, "PERFIL")), ("@JT", Flag(r, "JTURNO", "0")),
                     ("@UI", Sh(r, "USUAING")), ("@UM", Sh(r, "USUAMOD"))
                 ], ct).ConfigureAwait(false);
+            migratedCount++;
         }
-        int migratedCount = users.Count;
-        bool hasBarriagada = users.Any(u => string.Equals(Str(u, "NOMBRE", 40).Trim(), "BARRIAGADA", StringComparison.OrdinalIgnoreCase));
+        bool hasBarriagada = seenUserNames.Contains("BARRIAGADA");
         if (!hasBarriagada)
         {
-            short maxUserId = users.Count > 0 ? users.Max(u => Sh(u, "USUARIO")) : (short)0;
             short barId = (short)(maxUserId + 1);
             await ExecAsync(conn, tx, """
                 INSERT INTO DBUSUARIOS (
@@ -531,6 +553,44 @@ public static class Ods9Migrator
                 ], ct).ConfigureAwait(false);
         }
         report.TableRowCounts["DBTRANSITO"] = trCount;
+
+        int anulCount = 0;
+        foreach (Dictionary<string, object?> r in Rows(data, "DBTRAN_ANUL"))
+        {
+            int? folio = NInt(r, "FLPESAJE");
+            if (folio is null || folio <= 0)
+            {
+                continue;
+            }
+            anulCount++;
+            DateTime fIng = Dt(r, "FECHAING", report) ?? DateTime.Today;
+            DateTime fAnul = Dt(r, "FECHAANUL", report) ?? fIng;
+            string obs = Str(r, "OBSERVA", 120);
+            int fardos = NInt(r, "FARDOS") ?? Domain.Entities.TicketCustomizationHelper.ExtractFardosFromObservacion(obs, null);
+            await ExecAsync(conn, tx, """
+                INSERT INTO DBTRAN_ANUL (
+                    FLPESAJE, PATENTE, ACOPLADO, PRODUCTO, CLIENTE, DESTINO, GDESPACHO, NETOINF,
+                    FECHAING, HORAING, BRUTO, TARA, TMOP, LARGO, MAXBRUTO, OBSERVA, FARDOS, CHOFER, TRANSP,
+                    USUAING, FECHAANUL, HORAANUL, USUAANUL, MOTIVO)
+                VALUES (
+                    @FP, @PAT, @ACO, @PR, @CL, @DE, @GD, @NI,
+                    @FI, @HI, @BR, @TA, @TM, @LA, @MB, @OB, @FAR, @CH, @TR,
+                    @UI, @FA, @HA, @UA, @MO)
+                """,
+                [
+                    ("@FP", folio.Value), ("@PAT", ChileanValidators.NormalizarPatente(Str(r, "PATENTE", 8))),
+                    ("@ACO", ChileanValidators.NormalizarPatente(Str(r, "ACOPLADO", 8))),
+                    ("@PR", Str(r, "PRODUCTO", 12)), ("@CL", Str(r, "CLIENTE", 10)), ("@DE", Str(r, "DESTINO", 10)),
+                    ("@GD", Str(r, "GDESPACHO", 50)), ("@NI", Int(r, "NETOINF")),
+                    ("@FI", fIng), ("@HI", Str(r, "HORAING", 5)),
+                    ("@BR", Int(r, "BRUTO")), ("@TA", Int(r, "TARA")),
+                    ("@TM", Sh(r, "TMOP")), ("@LA", Sh(r, "LARGO")), ("@MB", Int(r, "MAXBRUTO")),
+                    ("@OB", obs), ("@FAR", fardos), ("@CH", Str(r, "CHOFER", 35)), ("@TR", Str(r, "TRANSP", 10)),
+                    ("@UI", Sh(r, "USUAING")), ("@FA", fAnul), ("@HA", Str(r, "HORAANUL", 5, Str(r, "HORAING", 5))),
+                    ("@UA", Sh(r, "USUAANUL", Sh(r, "USUAING"))), ("@MO", Str(r, "MOTIVO", 120, "(Migrado ODS 9)"))
+                ], ct).ConfigureAwait(false);
+        }
+        report.TableRowCounts["DBTRAN_ANUL"] = anulCount;
     }
 
     private static async Task MigrateMopAndDemoAsync(
@@ -653,12 +713,14 @@ public static class Ods9Migrator
 
         Dictionary<string, object?>? fRow = Rows(data, "DBFOLIOS").FirstOrDefault();
         int maxPesaje = Math.Max(report.TableRowCounts.GetValueOrDefault("DBPESAJES", 0), 0);
+        int maxMop = report.TableRowCounts.GetValueOrDefault("DBMOPPJES", 0);
         int flPesaje = Math.Max(fRow is not null ? Int(fRow, "FLPESAJE", 1) : 1, maxPesaje + 1);
-        int flMop = fRow is not null ? Int(fRow, "FLPESAJEMOP", 1) : 1;
-        int flUsu = Math.Max(fRow is not null ? Int(fRow, "FLUSUARIO", 1) : 1, 1);
+        int flMop = Math.Max(fRow is not null ? Int(fRow, "FLPESAJEMOP", 1) : 1, maxMop + 1);
+        int flUsu = Math.Max(fRow is not null ? Int(fRow, "FLUSUARIO", 1) : 1, report.TableRowCounts.GetValueOrDefault("DBUSUARIOS", 0) + 1);
+        int flGDesp = fRow is not null ? Int(fRow, "FLGDESPACHO", 1) : 1;
 
-        await ExecAsync(conn, tx, "INSERT INTO DBFOLIOS (ID, FLPESAJE, FLPESAJEMOP, FLUSUARIO, FLGDESPACHO) VALUES (1, @FP, @FM, @FU, 1)",
-            [("@FP", flPesaje), ("@FM", flMop), ("@FU", flUsu)], ct).ConfigureAwait(false);
+        await ExecAsync(conn, tx, "INSERT INTO DBFOLIOS (ID, FLPESAJE, FLPESAJEMOP, FLUSUARIO, FLGDESPACHO) VALUES (1, @FP, @FM, @FU, @FGD)",
+            [("@FP", flPesaje), ("@FM", flMop), ("@FU", flUsu), ("@FGD", Math.Max(1, flGDesp))], ct).ConfigureAwait(false);
         report.TableRowCounts["DBFOLIOS"] = 1;
 
         await FirebirdSchemaManager.SynchronizeGeneratorAsync(conn, tx, "GEN_FLPESAJE", Math.Max(0, flPesaje - 1), ct).ConfigureAwait(false);
@@ -705,7 +767,7 @@ public static class Ods9Migrator
         {
             return fallback;
         }
-        string s = Convert.ToString(val, CultureInfo.InvariantCulture)?.TrimEnd() ?? fallback;
+        string s = (Convert.ToString(val, CultureInfo.InvariantCulture) ?? fallback).Trim();
         return s.Length > maxLen ? s[..maxLen] : s;
     }
 
