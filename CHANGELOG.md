@@ -1,5 +1,26 @@
 # Historial de Cambios (CHANGELOG)
 
+## [3.0.0] - 2026-12-24
+### Auditoría Integral P1–P6, Simplificación de Navegación, Reforzamiento Transaccional/RBAC y Paquetes Actualizados
+- **P1 — Pesaje Comercial, Folios, División y M.O.P. Chile (`WeighingRepository`, `MopRepository`, `DatabaseSessionFactory`, `PesajeMopForm`, `TicketViewerDialog`, `TicketEditorDialog`, `SplitTicketDialog`)**:
+  - Agregada columna `DBPESAJES.FOLIO_ORIGEN` y 6 índices Firebird (`FECHAING`, `FORIG`, `DBMOPPJES(FECHA)`, `DBTRAN_ANUL`, `DBCAMIONES(TARA, FTARA)`).
+  - Serialización transaccional segura de folios sobre `DBFOLIOS` con reintento acotado ante conflictos transitorios `ReadCommitted` (`IsTransientLockConflict` en `ExecuteInTransactionAsync`) y guarda contra patentes duplicadas activas en tránsito.
+  - Vinculación bidireccional de `DBMOPPJES.FLPESAJE` en `CompletarPesajeAsync`, registro de auditoría en `SavePesajeMopAsync`, soporte normativo D.S. 181/2025 (`RS >= 315 mm`, `8,000 kg` eje delantero en `NM_TANDEMS`) y verificación completa de ejes capturados en `PesajeMopForm`.
+  - Validación consistente `|Bruto - Tara| == Neto`, limpieza de tokens de fardos en `SplitTicketAsync`, preservación de neto manual en `TicketEditorDialog`, ajuste tipográfico y layout corporativo `Graphics` para boleto M.O.P. en `TicketPrinterService` (`BeginPrint` reset), y retiro de `ModPesajeDialog` legado duplicado.
+- **P2 — Centro de Informes BI, Filtros Universales y Exportación Asíncrona (`ReportsWorkspaceControl`, `AnalyticsCalculator`, `PdfDocumentWriter`, `DataExporter`)**:
+  - Consolidación de **17 informes operativos** (sin redundancias) más **3 reportes de auditoría/logs** restringidos por permiso `VerAuditoria`.
+  - Deduplicación anti-doble conteo para tickets divididos vía `FOLIO_ORIGEN` asegurando coherencia matemática `Bruto - Tara == Neto`, corrección de filtro por proveedor/origen y nuevos filtros/segmentaciones por `Destino`, `Chofer`, `Operador` y `Folio`, además de accesos rápidos de rango y búsqueda con debounce sin doble recálculo.
+  - Exportación asíncrona no bloqueante en PDF (Vertical/Horizontal automático), Excel `.xlsx` analítico multi-hoja (9 hojas) y CSV con folio `D6` y fila de totales.
+- **P3 & P4 — Ciclo de Vida de Catálogos, Migración Saneada y Seguridad RBAC (`CatalogRepository`, `CatalogCrudBaseForm`, `CatalogForms`, `SecurityRepository`, `Ods9Migrator`, `LoginForm`, `UsuariosForm`, `SetupForms`)**:
+  - Migración segura `ACTIVO CHAR(1) DEFAULT '1'` en los 7 catálogos maestros (`DBCLIENTES`, `DBPRODUCTOS`, `DBORIGEN`, `DBDESTINOS`, `DBCHOFERES`, `DBTRANSP`, `DBCAMIONES`), filtros `soloActivos: true` en selectores de pesaje/edición manteniendo históricos consultables, bloqueo de borrado físico cuando existen operaciones históricas asociadas, búsqueda inline en formularios maestros e historial de uso por entidad.
+  - Autorización RBAC verificada directamente en la capa de repositorios (`AuthorizeActorInternalAsync` en `WeighingRepository`, `CatalogRepository`, `MopRepository`, `SecurityRepository`), requisito mínimo de 6 caracteres en creación/cambio de contraseñas, clonación segura de configuración temporal en `VisorSetupForm`, persistencia de `VLIMIT`/`VDELTA` en `SaveConfigAsync`, migración de `DBTRAN_ANUL` en `Ods9Migrator` y saneamiento de usuarios duplicados o vacíos heredados.
+- **P5 — Navegación Simplificada y Dashboard Inicio (`MainShellForm`, `InicioWorkspaceControl`, `ManualHelpDialog`)**:
+  - Reorganización completa de menús en 6 grupos limpios (**Inicio**, **Pesaje**, **Informes**, **Administración**, **Configuración**, **Ayuda**) eliminando accesos duplicados, nueva pestaña **Inicio** con KPIs del día y tablas en tiempo real, y manual operativo integrado con atajos (`F1`–`F5`).
+- **P6 — Dependencias, Portabilidad, Compilación y Empaquetado**:
+  - Actualización de paquetes NuGet verificada sin vulnerabilidades conocidas: `FirebirdSql.Data.FirebirdClient 10.3.4`, `System.IO.Ports 11.0.1`, `Microsoft.NET.Test.Sdk 18.13.0`, `xunit.runner.visualstudio 4.0.2`.
+  - Alineamiento de `AppConfigStore.IsPortableMode` y `ConfigFilePath` (`%LocalAppData%\PesajeProCamion\` en modo instalado sin requerir privilegios elevados; junto al binario con `portable.flag` en modo portable).
+  - Centralización de versión (`AppVersionInfo` -> `3.0.0`), pruebas ampliadas (**48 pruebas automatizadas**), CI/CD con artefactos Setup + Portable + `.trx`, e instalador Inno Setup 7 actualizado.
+
 ## [2.5.1] - 2026-12-11
 ### Corregido (Visor RS-232 COM, PnP Device Manager y Esquema Legacy)
 - **Cooperación PnP Windows `devmgmt.msc` y Ciclo de Vida Seguro del Visor (`ScaleReaderService`, `MainShellForm`, `Program`)**:
