@@ -54,6 +54,7 @@ jobs:
       run: |
         dotnet publish src/PesajeProCamion.App/PesajeProCamion.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish/portable-win-x64
         Set-Content -Path publish/portable-win-x64/portable.flag -Value "PesajeProCamion Portable Mode"
+        New-Item -ItemType Directory -Path installer/Output -Force | Out-Null
         Compress-Archive -Path publish/portable-win-x64/* -DestinationPath installer/Output/PesajeProCamion_Portable_v3.0.0_win-x64.zip -Force
 
         dotnet publish src/PesajeProCamion.App/PesajeProCamion.App.csproj -c Release -r win-x64 --self-contained true -o publish/win-x64
