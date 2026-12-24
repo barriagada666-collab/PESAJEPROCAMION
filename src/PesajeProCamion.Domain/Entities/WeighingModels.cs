@@ -65,6 +65,7 @@ public sealed class RegistroTransitoAnulado
 public sealed class Pesaje
 {
     public int FolioPesaje { get; set; }
+    public int FolioOrigen { get; set; }
     public string Patente { get; set; } = string.Empty;
     public string Acoplado { get; set; } = string.Empty;
     public int FolioPesajeMop { get; set; }

@@ -29,12 +29,13 @@ internal static class PdfDocumentWriter
         IReadOnlyList<object?>? totalsRow = null,
         int? folioColumnIndex = null,
         IReadOnlySet<int>? boldCols = null,
-        IReadOnlySet<int>? emphasizedLargerBoldCols = null)
+        IReadOnlySet<int>? emphasizedLargerBoldCols = null,
+        bool landscape = true)
     {
         try
         {
-            const double pageW = 842.0; // A4 Landscape página completa
-            const double pageH = 595.0;
+            double pageW = landscape ? 842.0 : 595.0; // A4 Landscape o Portrait página completa
+            double pageH = landscape ? 595.0 : 842.0;
             const double margin = 22.0;
             double contentW = pageW - 2 * margin;
 

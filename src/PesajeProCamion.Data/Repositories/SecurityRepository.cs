@@ -106,6 +106,10 @@ public sealed class SecurityRepository
 
     public async Task ChangePasswordAsync(short usuarioId, string newPlainPassword, short modificadoPor, CancellationToken ct = default)
     {
+        if (string.IsNullOrWhiteSpace(newPlainPassword) || newPlainPassword.Trim().Length < 6)
+        {
+            throw new InvalidOperationException("La nueva contraseña debe tener al menos 6 caracteres.");
+        }
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         string toStore = caps.PasswordMaxLength >= 80
             ? PasswordHasher.HashPassword(newPlainPassword)
@@ -117,6 +121,15 @@ public sealed class SecurityRepository
 
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            if (modificadoPor != usuarioId)
+            {
+                await AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, modificadoPor, AccionAutorizacion.AdministrarUsuarios, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, modificadoPor, AccionAutorizacion.CambiarPassword, ct).ConfigureAwait(false);
+            }
+
             await using var cmd = new FbCommand("UPDATE DBUSUARIOS SET PASS_WORD = @PW, USUAMOD = @UM WHERE USUARIO = @U", conn, tx);
             AddParam(cmd, "@PW", toStore);
             AddParam(cmd, "@UM", modificadoPor);
@@ -133,6 +146,8 @@ public sealed class SecurityRepository
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         return await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId, AccionAutorizacion.AdministrarUsuarios, ct).ConfigureAwait(false);
+
             bool esNuevo = u.Id <= 0;
             string normName = FitLength(u.Nombre.ToUpperInvariant(), caps.UsernameMaxLength);
             string normCargo = FitLength(u.Cargo.ToUpperInvariant(), caps.UsernameMaxLength);
@@ -169,19 +184,21 @@ public sealed class SecurityRepository
             string passwordToStore;
             if (!string.IsNullOrWhiteSpace(newPlainPassword))
             {
+                if (newPlainPassword.Trim().Length < 6)
+                {
+                    throw new InvalidOperationException("La contraseña del usuario debe tener al menos 6 caracteres.");
+                }
                 passwordToStore = caps.PasswordMaxLength >= 80
                     ? PasswordHasher.HashPassword(newPlainPassword)
                     : newPlainPassword.Trim().ToUpperInvariant();
             }
-            else if (!string.IsNullOrWhiteSpace(u.PasswordHash))
+            else if (!esNuevo && !string.IsNullOrWhiteSpace(u.PasswordHash))
             {
                 passwordToStore = u.PasswordHash;
             }
             else
             {
-                passwordToStore = caps.PasswordMaxLength >= 80
-                    ? PasswordHasher.HashPassword("12345")
-                    : "12345";
+                throw new InvalidOperationException("Todo usuario nuevo requiere definir una contraseña inicial de al menos 6 caracteres.");
             }
 
             if (passwordToStore.Length > caps.PasswordMaxLength)
@@ -228,6 +245,7 @@ public sealed class SecurityRepository
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId, AccionAutorizacion.AdministrarUsuarios, ct).ConfigureAwait(false);
             if (!activo)
             {
                 await EnsureAtLeastOneOtherActiveAdminAsync(conn, tx, usuarioId, ct).ConfigureAwait(false);
@@ -252,6 +270,7 @@ public sealed class SecurityRepository
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId, AccionAutorizacion.AdministrarUsuarios, ct).ConfigureAwait(false);
             await EnsureAtLeastOneOtherActiveAdminAsync(conn, tx, usuarioId, ct).ConfigureAwait(false);
             await using var cmd = new FbCommand("DELETE FROM DBUSUARIOS WHERE USUARIO = @U", conn, tx);
             AddParam(cmd, "@U", usuarioId);
@@ -458,6 +477,44 @@ public sealed class SecurityRepository
         AddParam(cmd, "@A", accion.Length > 20 ? accion[..20] : accion);
         AddParam(cmd, "@D", detalle.Length > 240 ? detalle[..240] : detalle);
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public static async Task AuthorizeActorInternalAsync(
+        FbConnection conn,
+        FbTransaction tx,
+        Func<Usuario?>? currentUserProvider,
+        short actorId,
+        AccionAutorizacion required,
+        CancellationToken ct)
+    {
+        Usuario? sessionUser = currentUserProvider?.Invoke();
+        if (sessionUser is not null && !PermissionService.EstaAutorizado(sessionUser, required))
+        {
+            throw new UnauthorizedAccessException($"Operación '{required}' denegada por RBAC para usuario '{sessionUser.Nombre}'.");
+        }
+
+        if (actorId <= 0)
+        {
+            if (sessionUser is null)
+            {
+                throw new UnauthorizedAccessException($"Operación '{required}' requiere un usuario autenticado válido.");
+            }
+            actorId = sessionUser.Id;
+        }
+
+        await using var cmd = new FbCommand("SELECT FIRST 1 * FROM DBUSUARIOS WHERE USUARIO = @U", conn, tx);
+        AddParam(cmd, "@U", actorId);
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await r.ReadAsync(ct).ConfigureAwait(false))
+        {
+            throw new UnauthorizedAccessException($"El usuario actor #{actorId} no existe en DBUSUARIOS.");
+        }
+        Usuario dbUser = MapUsuario(r);
+        await r.CloseAsync().ConfigureAwait(false);
+        if (!PermissionService.EstaAutorizado(dbUser, required))
+        {
+            throw new UnauthorizedAccessException($"Permiso RBAC '{required}' denegado para usuario '{dbUser.Nombre}'.");
+        }
     }
 
     private static Usuario MapUsuario(FbDataReader r) => new()

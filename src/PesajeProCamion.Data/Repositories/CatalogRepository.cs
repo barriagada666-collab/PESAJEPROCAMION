@@ -1,10 +1,21 @@
+using System.Globalization;
 using FirebirdSql.Data.FirebirdClient;
 using PesajeProCamion.Data.Infrastructure;
 using PesajeProCamion.Domain.Entities;
+using PesajeProCamion.Domain.Security;
 using PesajeProCamion.Domain.Validation;
 using static PesajeProCamion.Data.Infrastructure.DatabaseSessionFactory;
 
 namespace PesajeProCamion.Data.Repositories;
+
+public sealed record CatalogUsageEntry(
+    int Folio,
+    DateTime Fecha,
+    string Patente,
+    string TipoOperacion,
+    int NetoKg,
+    bool Anulado,
+    string OrigenTabla);
 
 /// <summary>Repositorio unificado para catálogos maestros, báscula, hardware y configuración general.</summary>
 public sealed class CatalogRepository
@@ -48,6 +59,7 @@ public sealed class CatalogRepository
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId, AccionAutorizacion.ConfigurarInstalacion, ct).ConfigureAwait(false);
             await using FbCommand cmd = _db.CreateCommand("""
                 UPDATE OR INSERT INTO DBBASCULAS (BASCULA, DESCRIP, FLPESAJEMOP, NROINST, RUT, NOMBRE, DIRECCION, FOLIO, USUAING, USUAMOD)
                 VALUES (@B, @D, @FM, @NI, @RUT, @NOM, @DIR, @FOL, @UI, @UM)
@@ -118,24 +130,39 @@ public sealed class CatalogRepository
         return cfg;
     }
 
-    public async Task SaveConfigAsync(ConfiguracionSistema cfg, CancellationToken ct = default)
+    public Task SaveConfigAsync(ConfiguracionSistema cfg, CancellationToken ct = default)
+        => SaveConfigInternalAsync(cfg, actorId: null, ct);
+
+    public Task SaveConfigAsync(ConfiguracionSistema cfg, short actorId, CancellationToken ct = default)
+        => SaveConfigInternalAsync(cfg, actorId, ct);
+
+    private async Task SaveConfigInternalAsync(ConfiguracionSistema cfg, short? actorId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(cfg);
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            if (actorId.HasValue)
+            {
+                await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId.Value, AccionAutorizacion.ConfigurarVisorBascula, ct).ConfigureAwait(false);
+            }
+            else if (_db.CurrentUserProvider?.Invoke() is { } sessionUser && !PermissionService.EstaAutorizado(sessionUser, AccionAutorizacion.ConfigurarVisorBascula))
+            {
+                throw new UnauthorizedAccessException($"Permiso RBAC requerido: {AccionAutorizacion.ConfigurarVisorBascula}.");
+            }
+
             string sql = caps.HasConfigId
                 ? """
                   UPDATE OR INSERT INTO DBCONFIG (
                       ID, FECHAINST, NPORCTARA, NROCOPTCK, BASCENCERO, CEROBASC, DINACTIVO, CONFIMPTICKET,
                       SISTOP, PRINTINDEX, PRINTINDEX2, VMOPUNDER, VMOPOVER, VMOPCUTLEFT, VMOPCUTRIGHT,
-                      VISOR_STX, VISOR_POSDATA, VISOR_LENDATA, VNRO_FILTROS, DSTDUPFACTOR, DSTDDOWNFACTOR,
+                      VLIMIT, VDELTA, VISOR_STX, VISOR_POSDATA, VISOR_LENDATA, VNRO_FILTROS, DSTDUPFACTOR, DSTDDOWNFACTOR,
                       OFFSET1, OFFSET2, OFFSET3, OFFSET4, OFFSET5, OFFSET6, OFFSET7,
                       CALIB1, CALIB2, CALIB3, CALIB4, CALIB5, CALIB6, CALIB7)
                   VALUES (
                       1, @FI, @NPT, @NRC, @BEC, @CB, @DA, @CIT,
                       @SO, @P1, @P2, @VU, @VO, @VCL, @VCR,
-                      @VSTX, @VPOS, @VLEN, @VNF, @DUF, @DDF,
+                      @VL, @VD, @VSTX, @VPOS, @VLEN, @VNF, @DUF, @DDF,
                       @O1, @O2, @O3, @O4, @O5, @O6, @O7,
                       @C1, @C2, @C3, @C4, @C5, @C6, @C7)
                   MATCHING (ID)
@@ -145,7 +172,7 @@ public sealed class CatalogRepository
                       FECHAINST = @FI, NPORCTARA = @NPT, NROCOPTCK = @NRC, BASCENCERO = @BEC, CEROBASC = @CB,
                       DINACTIVO = @DA, CONFIMPTICKET = @CIT, SISTOP = @SO, PRINTINDEX = @P1, PRINTINDEX2 = @P2,
                       VMOPUNDER = @VU, VMOPOVER = @VO, VMOPCUTLEFT = @VCL, VMOPCUTRIGHT = @VCR,
-                      VISOR_STX = @VSTX, VISOR_POSDATA = @VPOS, VISOR_LENDATA = @VLEN, VNRO_FILTROS = @VNF,
+                      VLIMIT = @VL, VDELTA = @VD, VISOR_STX = @VSTX, VISOR_POSDATA = @VPOS, VISOR_LENDATA = @VLEN, VNRO_FILTROS = @VNF,
                       DSTDUPFACTOR = @DUF, DSTDDOWNFACTOR = @DDF,
                       OFFSET1 = @O1, OFFSET2 = @O2, OFFSET3 = @O3, OFFSET4 = @O4, OFFSET5 = @O5, OFFSET6 = @O6, OFFSET7 = @O7,
                       CALIB1 = @C1, CALIB2 = @C2, CALIB3 = @C3, CALIB4 = @C4, CALIB5 = @C5, CALIB6 = @C6, CALIB7 = @C7
@@ -165,6 +192,8 @@ public sealed class CatalogRepository
             AddParam(cmd, "@VO", cfg.VmopOver);
             AddParam(cmd, "@VCL", cfg.VmopCutLeft);
             AddParam(cmd, "@VCR", cfg.VmopCutRight);
+            AddParam(cmd, "@VL", Math.Max(1, cfg.VLimit));
+            AddParam(cmd, "@VD", Math.Max(0, cfg.VDelta));
             AddParam(cmd, "@VSTX", cfg.VisorStx);
             AddParam(cmd, "@VPOS", cfg.VisorPosData);
             AddParam(cmd, "@VLEN", cfg.VisorLenData);
@@ -207,12 +236,26 @@ public sealed class CatalogRepository
         };
     }
 
-    public async Task SaveFoliosAsync(FoliosSistema folios, CancellationToken ct = default)
+    public Task SaveFoliosAsync(FoliosSistema folios, CancellationToken ct = default)
+        => SaveFoliosInternalAsync(folios, null, ct);
+
+    public Task SaveFoliosAsync(FoliosSistema folios, short actorId, CancellationToken ct = default)
+        => SaveFoliosInternalAsync(folios, actorId, ct);
+
+    private async Task SaveFoliosInternalAsync(FoliosSistema folios, short? actorId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(folios);
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            if (actorId.HasValue)
+            {
+                await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId.Value, AccionAutorizacion.ConfigurarInstalacion, ct).ConfigureAwait(false);
+            }
+            else if (_db.CurrentUserProvider?.Invoke() is { } sessionUser && !PermissionService.EstaAutorizado(sessionUser, AccionAutorizacion.ConfigurarInstalacion))
+            {
+                throw new UnauthorizedAccessException($"Permiso RBAC requerido: {AccionAutorizacion.ConfigurarInstalacion}.");
+            }
             if (caps.HasFoliosId)
             {
                 await using var cmd = new FbCommand("""
@@ -272,12 +315,26 @@ public sealed class CatalogRepository
         };
     }
 
-    public async Task SaveHardwareSetupAsync(HardwareSetup hw, CancellationToken ct = default)
+    public Task SaveHardwareSetupAsync(HardwareSetup hw, CancellationToken ct = default)
+        => SaveHardwareSetupInternalAsync(hw, null, ct);
+
+    public Task SaveHardwareSetupAsync(HardwareSetup hw, short actorId, CancellationToken ct = default)
+        => SaveHardwareSetupInternalAsync(hw, actorId, ct);
+
+    private async Task SaveHardwareSetupInternalAsync(HardwareSetup hw, short? actorId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(hw);
         DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            if (actorId.HasValue)
+            {
+                await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId.Value, AccionAutorizacion.ConfigurarVisorBascula, ct).ConfigureAwait(false);
+            }
+            else if (_db.CurrentUserProvider?.Invoke() is { } sessionUser && !PermissionService.EstaAutorizado(sessionUser, AccionAutorizacion.ConfigurarVisorBascula))
+            {
+                throw new UnauthorizedAccessException($"Permiso RBAC requerido: {AccionAutorizacion.ConfigurarVisorBascula}.");
+            }
             await using FbCommand cmd = _db.CreateCommand("""
                 UPDATE OR INSERT INTO DBHWSETUP (DEVICE, COMNUMBER, BAUDRATE, PARITY, DATABITS, STOPBITS, PRINTER)
                 VALUES (@D, @C, @B, @P, @DB, @SB, @PR)
@@ -298,67 +355,104 @@ public sealed class CatalogRepository
     }
 
     // --- Clientes ---
-    public async Task<List<Cliente>> GetClientesAsync(CancellationToken ct = default)
+    public Task<List<Cliente>> GetClientesAsync(CancellationToken ct = default)
+        => GetClientesAsync(soloActivos: false, ct);
+
+    public async Task<List<Cliente>> GetClientesAsync(bool soloActivos, CancellationToken ct = default)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         var list = new List<Cliente>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT RUT, DIGITO, NOMBRE, DIRECCION, GIRO, COMUNA, CIUDAD, TELEFONO, FAX, CASILLA, USUAING, USUAMOD FROM DBCLIENTES ORDER BY NOMBRE, RUT", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        string where = soloActivos && caps.HasCatalogActivoColumn ? " WHERE COALESCE(ACTIVO, '1') = '1'" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT RUT, DIGITO, NOMBRE, DIRECCION, GIRO, COMUNA, CIUDAD, TELEFONO, FAX, CASILLA, USUAING, USUAMOD{actCol} FROM DBCLIENTES{where} ORDER BY NOMBRE, RUT", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
-            list.Add(MapCliente(r));
+            list.Add(MapCliente(r, caps.HasCatalogActivoColumn));
         }
         return list;
     }
 
     public async Task<Cliente?> GetClienteAsync(string rut, CancellationToken ct = default)
     {
+        if (string.IsNullOrWhiteSpace(rut)) return null;
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT RUT, DIGITO, NOMBRE, DIRECCION, GIRO, COMUNA, CIUDAD, TELEFONO, FAX, CASILLA, USUAING, USUAMOD FROM DBCLIENTES WHERE TRIM(RUT) = @R", conn);
-        AddParam(cmd, "@R", rut.Trim());
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT FIRST 1 RUT, DIGITO, NOMBRE, DIRECCION, GIRO, COMUNA, CIUDAD, TELEFONO, FAX, CASILLA, USUAING, USUAMOD{actCol} FROM DBCLIENTES WHERE UPPER(TRIM(RUT)) = @R", conn);
+        AddParam(cmd, "@R", rut.Trim().ToUpperInvariant());
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        return await r.ReadAsync(ct).ConfigureAwait(false) ? MapCliente(r) : null;
+        return await r.ReadAsync(ct).ConfigureAwait(false) ? MapCliente(r, caps.HasCatalogActivoColumn) : null;
     }
 
     public async Task SaveClienteAsync(Cliente c, short usuarioId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(c);
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
+        string rutKey = FitLength(c.Rut.Replace(".", string.Empty, StringComparison.Ordinal).ToUpperInvariant(), 10);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
-            await using var cmd = new FbCommand("""
-                UPDATE OR INSERT INTO DBCLIENTES (RUT, DIGITO, NOMBRE, DIRECCION, GIRO, COMUNA, CIUDAD, TELEFONO, FAX, CASILLA, USUAING, USUAMOD)
-                VALUES (@R, @DV, @N, @D, @G, @CO, @CI, @TE, @FA, @CA, @UI, @UM)
+            bool exists = await ExistsByKeyAsync(conn, tx, "DBCLIENTES", "RUT", rutKey, ct).ConfigureAwait(false);
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId,
+                exists ? AccionAutorizacion.ModificarRegistro : AccionAutorizacion.AgregarRegistro, ct).ConfigureAwait(false);
+            short origIngreso = c.UsuarioIngreso > 0 ? c.UsuarioIngreso : await ResolveExistingIngresoAsync(conn, tx, "DBCLIENTES", "RUT", rutKey, usuarioId, ct).ConfigureAwait(false);
+
+            string actCol = caps.HasCatalogActivoColumn ? ", ACTIVO" : string.Empty;
+            string actVal = caps.HasCatalogActivoColumn ? ", @AC" : string.Empty;
+            await using var cmd = new FbCommand($"""
+                UPDATE OR INSERT INTO DBCLIENTES (RUT, DIGITO, NOMBRE, DIRECCION, GIRO, COMUNA, CIUDAD, TELEFONO, FAX, CASILLA, USUAING, USUAMOD{actCol})
+                VALUES (@R, @DV, @N, @D, @G, @CO, @CI, @TE, @FA, @CA, @UI, @UM{actVal})
                 MATCHING (RUT)
                 """, conn, tx);
-            AddParam(cmd, "@R", c.Rut.Trim());
-            AddParam(cmd, "@DV", c.Digito.Trim().ToUpperInvariant());
-            AddParam(cmd, "@N", c.Nombre.Trim());
-            AddParam(cmd, "@D", c.Direccion.Trim());
-            AddParam(cmd, "@G", c.Giro.Trim());
-            AddParam(cmd, "@CO", c.Comuna.Trim());
-            AddParam(cmd, "@CI", c.Ciudad.Trim());
-            AddParam(cmd, "@TE", c.Telefono.Trim());
-            AddParam(cmd, "@FA", c.Fax.Trim());
-            AddParam(cmd, "@CA", c.Casilla.Trim());
-            AddParam(cmd, "@UI", c.UsuarioIngreso > 0 ? c.UsuarioIngreso : usuarioId);
+            AddParam(cmd, "@R", rutKey);
+            AddParam(cmd, "@DV", FitLength(c.Digito.ToUpperInvariant(), 1));
+            AddParam(cmd, "@N", FitLength(c.Nombre, 60));
+            AddParam(cmd, "@D", FitLength(c.Direccion, 60));
+            AddParam(cmd, "@G", FitLength(c.Giro, 40));
+            AddParam(cmd, "@CO", FitLength(c.Comuna, 40));
+            AddParam(cmd, "@CI", FitLength(c.Ciudad, 30));
+            AddParam(cmd, "@TE", FitLength(c.Telefono, 25));
+            AddParam(cmd, "@FA", FitLength(c.Fax, 25));
+            AddParam(cmd, "@CA", FitLength(c.Casilla, 25));
+            AddParam(cmd, "@UI", origIngreso);
             AddParam(cmd, "@UM", usuarioId);
+            if (caps.HasCatalogActivoColumn) AddParam(cmd, "@AC", c.Activo ? "1" : "0");
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, usuarioId, "CATALOGOS", "DBCLIENTES", rutKey, exists ? "MODIFICAR" : "CREAR", $"Nombre={FitLength(c.Nombre, 60)}, Activo={c.Activo}", ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
     public Task DeleteClienteAsync(string rut, CancellationToken ct = default)
-        => DeleteByKeyAsync("DBCLIENTES", "RUT", rut.Trim(), ct);
+        => SafeDeleteCatalogAsync("CLIENTE", "DBCLIENTES", "RUT", rut.Trim(), null, ct);
+
+    public Task DeleteClienteAsync(string rut, short actorId, CancellationToken ct = default)
+        => SafeDeleteCatalogAsync("CLIENTE", "DBCLIENTES", "RUT", rut.Trim(), actorId, ct);
 
     // --- Productos / Origenes / Destinos ---
-    public async Task<List<Producto>> GetProductosAsync(CancellationToken ct = default)
+    public Task<List<Producto>> GetProductosAsync(CancellationToken ct = default)
+        => GetProductosAsync(soloActivos: false, ct);
+
+    public async Task<List<Producto>> GetProductosAsync(bool soloActivos, CancellationToken ct = default)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         var list = new List<Producto>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT PRODUCTO, DESCRIP, USUAING, USUAMOD FROM DBPRODUCTOS ORDER BY DESCRIP, PRODUCTO", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        string where = soloActivos && caps.HasCatalogActivoColumn ? " WHERE COALESCE(ACTIVO, '1') = '1'" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT PRODUCTO, DESCRIP, USUAING, USUAMOD{actCol} FROM DBPRODUCTOS{where} ORDER BY DESCRIP, PRODUCTO", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
-            list.Add(new Producto { Codigo = GetStr(r, "PRODUCTO"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") });
+            list.Add(new Producto
+            {
+                Codigo = GetStr(r, "PRODUCTO"),
+                Descripcion = GetStr(r, "DESCRIP"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            });
         }
         return list;
     }
@@ -366,30 +460,55 @@ public sealed class CatalogRepository
     public async Task<Producto?> GetProductoAsync(string codigo, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(codigo)) return null;
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT FIRST 1 PRODUCTO, DESCRIP, USUAING, USUAMOD FROM DBPRODUCTOS WHERE UPPER(TRIM(PRODUCTO)) = @C", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT FIRST 1 PRODUCTO, DESCRIP, USUAING, USUAMOD{actCol} FROM DBPRODUCTOS WHERE UPPER(TRIM(PRODUCTO)) = @C", conn);
         AddParam(cmd, "@C", codigo.Trim().ToUpperInvariant());
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await r.ReadAsync(ct).ConfigureAwait(false)
-            ? new Producto { Codigo = GetStr(r, "PRODUCTO"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") }
+            ? new Producto
+            {
+                Codigo = GetStr(r, "PRODUCTO"),
+                Descripcion = GetStr(r, "DESCRIP"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            }
             : null;
     }
 
     public Task SaveProductoAsync(Producto p, short usuarioId, CancellationToken ct = default)
-        => SaveCodeDescripAsync("DBPRODUCTOS", "PRODUCTO", p.Codigo.Trim(), p.Descripcion.Trim(), p.UsuarioIngreso, usuarioId, ct);
+        => SaveCodeDescripAsync("DBPRODUCTOS", "PRODUCTO", FitLength(p.Codigo, 12), FitLength(p.Descripcion, 60), p.Activo, p.UsuarioIngreso, usuarioId, ct);
 
     public Task DeleteProductoAsync(string codigo, CancellationToken ct = default)
-        => DeleteByKeyAsync("DBPRODUCTOS", "PRODUCTO", codigo.Trim(), ct);
+        => SafeDeleteCatalogAsync("PRODUCTO", "DBPRODUCTOS", "PRODUCTO", codigo.Trim(), null, ct);
 
-    public async Task<List<Origen>> GetOrigenesAsync(CancellationToken ct = default)
+    public Task DeleteProductoAsync(string codigo, short actorId, CancellationToken ct = default)
+        => SafeDeleteCatalogAsync("PRODUCTO", "DBPRODUCTOS", "PRODUCTO", codigo.Trim(), actorId, ct);
+
+    public Task<List<Origen>> GetOrigenesAsync(CancellationToken ct = default)
+        => GetOrigenesAsync(soloActivos: false, ct);
+
+    public async Task<List<Origen>> GetOrigenesAsync(bool soloActivos, CancellationToken ct = default)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         var list = new List<Origen>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT ORIGEN, DESCRIP, USUAING, USUAMOD FROM DBORIGEN ORDER BY DESCRIP, ORIGEN", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        string where = soloActivos && caps.HasCatalogActivoColumn ? " WHERE COALESCE(ACTIVO, '1') = '1'" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT ORIGEN, DESCRIP, USUAING, USUAMOD{actCol} FROM DBORIGEN{where} ORDER BY DESCRIP, ORIGEN", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
-            list.Add(new Origen { Codigo = GetStr(r, "ORIGEN"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") });
+            list.Add(new Origen
+            {
+                Codigo = GetStr(r, "ORIGEN"),
+                Descripcion = GetStr(r, "DESCRIP"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            });
         }
         return list;
     }
@@ -397,30 +516,55 @@ public sealed class CatalogRepository
     public async Task<Origen?> GetOrigenAsync(string codigo, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(codigo)) return null;
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT FIRST 1 ORIGEN, DESCRIP, USUAING, USUAMOD FROM DBORIGEN WHERE UPPER(TRIM(ORIGEN)) = @C", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT FIRST 1 ORIGEN, DESCRIP, USUAING, USUAMOD{actCol} FROM DBORIGEN WHERE UPPER(TRIM(ORIGEN)) = @C", conn);
         AddParam(cmd, "@C", codigo.Trim().ToUpperInvariant());
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await r.ReadAsync(ct).ConfigureAwait(false)
-            ? new Origen { Codigo = GetStr(r, "ORIGEN"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") }
+            ? new Origen
+            {
+                Codigo = GetStr(r, "ORIGEN"),
+                Descripcion = GetStr(r, "DESCRIP"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            }
             : null;
     }
 
     public Task SaveOrigenAsync(Origen o, short usuarioId, CancellationToken ct = default)
-        => SaveCodeDescripAsync("DBORIGEN", "ORIGEN", o.Codigo.Trim(), o.Descripcion.Trim(), o.UsuarioIngreso, usuarioId, ct);
+        => SaveCodeDescripAsync("DBORIGEN", "ORIGEN", FitLength(o.Codigo, 10), FitLength(o.Descripcion, 40), o.Activo, o.UsuarioIngreso, usuarioId, ct);
 
     public Task DeleteOrigenAsync(string codigo, CancellationToken ct = default)
-        => DeleteByKeyAsync("DBORIGEN", "ORIGEN", codigo.Trim(), ct);
+        => SafeDeleteCatalogAsync("ORIGEN", "DBORIGEN", "ORIGEN", codigo.Trim(), null, ct);
 
-    public async Task<List<Destino>> GetDestinosAsync(CancellationToken ct = default)
+    public Task DeleteOrigenAsync(string codigo, short actorId, CancellationToken ct = default)
+        => SafeDeleteCatalogAsync("ORIGEN", "DBORIGEN", "ORIGEN", codigo.Trim(), actorId, ct);
+
+    public Task<List<Destino>> GetDestinosAsync(CancellationToken ct = default)
+        => GetDestinosAsync(soloActivos: false, ct);
+
+    public async Task<List<Destino>> GetDestinosAsync(bool soloActivos, CancellationToken ct = default)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         var list = new List<Destino>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT DESTINO, DESCRIP, USUAING, USUAMOD FROM DBDESTINOS ORDER BY DESCRIP, DESTINO", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        string where = soloActivos && caps.HasCatalogActivoColumn ? " WHERE COALESCE(ACTIVO, '1') = '1'" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT DESTINO, DESCRIP, USUAING, USUAMOD{actCol} FROM DBDESTINOS{where} ORDER BY DESCRIP, DESTINO", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
-            list.Add(new Destino { Codigo = GetStr(r, "DESTINO"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") });
+            list.Add(new Destino
+            {
+                Codigo = GetStr(r, "DESTINO"),
+                Descripcion = GetStr(r, "DESCRIP"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            });
         }
         return list;
     }
@@ -428,31 +572,57 @@ public sealed class CatalogRepository
     public async Task<Destino?> GetDestinoAsync(string codigo, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(codigo)) return null;
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT FIRST 1 DESTINO, DESCRIP, USUAING, USUAMOD FROM DBDESTINOS WHERE UPPER(TRIM(DESTINO)) = @C", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT FIRST 1 DESTINO, DESCRIP, USUAING, USUAMOD{actCol} FROM DBDESTINOS WHERE UPPER(TRIM(DESTINO)) = @C", conn);
         AddParam(cmd, "@C", codigo.Trim().ToUpperInvariant());
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await r.ReadAsync(ct).ConfigureAwait(false)
-            ? new Destino { Codigo = GetStr(r, "DESTINO"), Descripcion = GetStr(r, "DESCRIP"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") }
+            ? new Destino
+            {
+                Codigo = GetStr(r, "DESTINO"),
+                Descripcion = GetStr(r, "DESCRIP"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            }
             : null;
     }
 
     public Task SaveDestinoAsync(Destino d, short usuarioId, CancellationToken ct = default)
-        => SaveCodeDescripAsync("DBDESTINOS", "DESTINO", d.Codigo.Trim(), d.Descripcion.Trim(), d.UsuarioIngreso, usuarioId, ct);
+        => SaveCodeDescripAsync("DBDESTINOS", "DESTINO", FitLength(d.Codigo, 10), FitLength(d.Descripcion, 40), d.Activo, d.UsuarioIngreso, usuarioId, ct);
 
     public Task DeleteDestinoAsync(string codigo, CancellationToken ct = default)
-        => DeleteByKeyAsync("DBDESTINOS", "DESTINO", codigo.Trim(), ct);
+        => SafeDeleteCatalogAsync("DESTINO", "DBDESTINOS", "DESTINO", codigo.Trim(), null, ct);
+
+    public Task DeleteDestinoAsync(string codigo, short actorId, CancellationToken ct = default)
+        => SafeDeleteCatalogAsync("DESTINO", "DBDESTINOS", "DESTINO", codigo.Trim(), actorId, ct);
 
     // --- Choferes ---
-    public async Task<List<Chofer>> GetChoferesAsync(CancellationToken ct = default)
+    public Task<List<Chofer>> GetChoferesAsync(CancellationToken ct = default)
+        => GetChoferesAsync(soloActivos: false, ct);
+
+    public async Task<List<Chofer>> GetChoferesAsync(bool soloActivos, CancellationToken ct = default)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         var list = new List<Chofer>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD FROM DBCHOFERES ORDER BY NOMBRE, CHOFER", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        string where = soloActivos && caps.HasCatalogActivoColumn ? " WHERE COALESCE(ACTIVO, '1') = '1'" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD{actCol} FROM DBCHOFERES{where} ORDER BY NOMBRE, CHOFER", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
-            list.Add(new Chofer { Rut = GetStr(r, "CHOFER"), Digito = GetStr(r, "DIGITO"), Nombre = GetStr(r, "NOMBRE"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") });
+            list.Add(new Chofer
+            {
+                Rut = GetStr(r, "CHOFER"),
+                Digito = GetStr(r, "DIGITO"),
+                Nombre = GetStr(r, "NOMBRE"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            });
         }
         return list;
     }
@@ -460,43 +630,74 @@ public sealed class CatalogRepository
     public async Task<Chofer?> GetChoferAsync(string rut, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(rut)) return null;
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT FIRST 1 CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD FROM DBCHOFERES WHERE UPPER(TRIM(CHOFER)) = @C", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT FIRST 1 CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD{actCol} FROM DBCHOFERES WHERE UPPER(TRIM(CHOFER)) = @C", conn);
         AddParam(cmd, "@C", rut.Trim().ToUpperInvariant());
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await r.ReadAsync(ct).ConfigureAwait(false)
-            ? new Chofer { Rut = GetStr(r, "CHOFER"), Digito = GetStr(r, "DIGITO"), Nombre = GetStr(r, "NOMBRE"), UsuarioIngreso = GetShort(r, "USUAING"), UsuarioModificacion = GetShort(r, "USUAMOD") }
+            ? new Chofer
+            {
+                Rut = GetStr(r, "CHOFER"),
+                Digito = GetStr(r, "DIGITO"),
+                Nombre = GetStr(r, "NOMBRE"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
+                UsuarioIngreso = GetShort(r, "USUAING"),
+                UsuarioModificacion = GetShort(r, "USUAMOD")
+            }
             : null;
     }
 
     public async Task SaveChoferAsync(Chofer c, short usuarioId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(c);
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
+        string key = FitLength(c.Rut.Replace(".", string.Empty, StringComparison.Ordinal).ToUpperInvariant(), 12);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
-            await using var cmd = new FbCommand("""
-                UPDATE OR INSERT INTO DBCHOFERES (CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD)
-                VALUES (@C, @DV, @N, @UI, @UM)
+            bool exists = await ExistsByKeyAsync(conn, tx, "DBCHOFERES", "CHOFER", key, ct).ConfigureAwait(false);
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId,
+                exists ? AccionAutorizacion.ModificarRegistro : AccionAutorizacion.AgregarRegistro, ct).ConfigureAwait(false);
+            short origIngreso = c.UsuarioIngreso > 0 ? c.UsuarioIngreso : await ResolveExistingIngresoAsync(conn, tx, "DBCHOFERES", "CHOFER", key, usuarioId, ct).ConfigureAwait(false);
+
+            string actCol = caps.HasCatalogActivoColumn ? ", ACTIVO" : string.Empty;
+            string actVal = caps.HasCatalogActivoColumn ? ", @AC" : string.Empty;
+            await using var cmd = new FbCommand($"""
+                UPDATE OR INSERT INTO DBCHOFERES (CHOFER, DIGITO, NOMBRE, USUAING, USUAMOD{actCol})
+                VALUES (@C, @DV, @N, @UI, @UM{actVal})
                 MATCHING (CHOFER)
                 """, conn, tx);
-            AddParam(cmd, "@C", c.Rut.Trim());
-            AddParam(cmd, "@DV", c.Digito.Trim().ToUpperInvariant());
-            AddParam(cmd, "@N", c.Nombre.Trim());
-            AddParam(cmd, "@UI", c.UsuarioIngreso > 0 ? c.UsuarioIngreso : usuarioId);
+            AddParam(cmd, "@C", key);
+            AddParam(cmd, "@DV", FitLength(c.Digito.ToUpperInvariant(), 1));
+            AddParam(cmd, "@N", FitLength(c.Nombre, 45));
+            AddParam(cmd, "@UI", origIngreso);
             AddParam(cmd, "@UM", usuarioId);
+            if (caps.HasCatalogActivoColumn) AddParam(cmd, "@AC", c.Activo ? "1" : "0");
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, usuarioId, "CATALOGOS", "DBCHOFERES", key, exists ? "MODIFICAR" : "CREAR", $"Nombre={FitLength(c.Nombre, 45)}, Activo={c.Activo}", ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
     public Task DeleteChoferAsync(string rut, CancellationToken ct = default)
-        => DeleteByKeyAsync("DBCHOFERES", "CHOFER", rut.Trim(), ct);
+        => SafeDeleteCatalogAsync("CHOFER", "DBCHOFERES", "CHOFER", rut.Trim(), null, ct);
+
+    public Task DeleteChoferAsync(string rut, short actorId, CancellationToken ct = default)
+        => SafeDeleteCatalogAsync("CHOFER", "DBCHOFERES", "CHOFER", rut.Trim(), actorId, ct);
 
     // --- Transportistas ---
-    public async Task<List<Transportista>> GetTransportistasAsync(CancellationToken ct = default)
+    public Task<List<Transportista>> GetTransportistasAsync(CancellationToken ct = default)
+        => GetTransportistasAsync(soloActivos: false, ct);
+
+    public async Task<List<Transportista>> GetTransportistasAsync(bool soloActivos, CancellationToken ct = default)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         var list = new List<Transportista>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD FROM DBTRANSP ORDER BY NOMBRE, TRANSP", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        string where = soloActivos && caps.HasCatalogActivoColumn ? " WHERE COALESCE(ACTIVO, '1') = '1'" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD{actCol} FROM DBTRANSP{where} ORDER BY NOMBRE, TRANSP", conn);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
@@ -509,6 +710,7 @@ public sealed class CatalogRepository
                 Ciudad = GetStr(r, "CIUDAD"),
                 Telefono = GetStr(r, "TELEFONO"),
                 Fax = GetStr(r, "FAX"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
                 UsuarioIngreso = GetShort(r, "USUAING"),
                 UsuarioModificacion = GetShort(r, "USUAMOD")
             });
@@ -519,8 +721,10 @@ public sealed class CatalogRepository
     public async Task<Transportista?> GetTransportistaAsync(string rut, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(rut)) return null;
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = _db.CreateCommand("SELECT FIRST 1 TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD FROM DBTRANSP WHERE UPPER(TRIM(TRANSP)) = @T", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        await using var cmd = _db.CreateCommand($"SELECT FIRST 1 TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD{actCol} FROM DBTRANSP WHERE UPPER(TRIM(TRANSP)) = @T", conn);
         AddParam(cmd, "@T", rut.Trim().ToUpperInvariant());
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         return await r.ReadAsync(ct).ConfigureAwait(false)
@@ -533,6 +737,7 @@ public sealed class CatalogRepository
                 Ciudad = GetStr(r, "CIUDAD"),
                 Telefono = GetStr(r, "TELEFONO"),
                 Fax = GetStr(r, "FAX"),
+                Activo = !caps.HasCatalogActivoColumn || GetFlag(r, "ACTIVO", true),
                 UsuarioIngreso = GetShort(r, "USUAING"),
                 UsuarioModificacion = GetShort(r, "USUAMOD")
             }
@@ -542,37 +747,59 @@ public sealed class CatalogRepository
     public async Task SaveTransportistaAsync(Transportista t, short usuarioId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(t);
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
+        string key = FitLength(t.Rut.Replace(".", string.Empty, StringComparison.Ordinal).ToUpperInvariant(), 10);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
-            await using var cmd = new FbCommand("""
-                UPDATE OR INSERT INTO DBTRANSP (TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD)
-                VALUES (@T, @DV, @N, @D, @CI, @TE, @FA, @UI, @UM)
+            bool exists = await ExistsByKeyAsync(conn, tx, "DBTRANSP", "TRANSP", key, ct).ConfigureAwait(false);
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId,
+                exists ? AccionAutorizacion.ModificarRegistro : AccionAutorizacion.AgregarRegistro, ct).ConfigureAwait(false);
+            short origIngreso = t.UsuarioIngreso > 0 ? t.UsuarioIngreso : await ResolveExistingIngresoAsync(conn, tx, "DBTRANSP", "TRANSP", key, usuarioId, ct).ConfigureAwait(false);
+
+            string actCol = caps.HasCatalogActivoColumn ? ", ACTIVO" : string.Empty;
+            string actVal = caps.HasCatalogActivoColumn ? ", @AC" : string.Empty;
+            await using var cmd = new FbCommand($"""
+                UPDATE OR INSERT INTO DBTRANSP (TRANSP, DIGITO, NOMBRE, DIRECCION, CIUDAD, TELEFONO, FAX, USUAING, USUAMOD{actCol})
+                VALUES (@T, @DV, @N, @D, @CI, @TE, @FA, @UI, @UM{actVal})
                 MATCHING (TRANSP)
                 """, conn, tx);
-            AddParam(cmd, "@T", t.Rut.Trim());
-            AddParam(cmd, "@DV", t.Digito.Trim().ToUpperInvariant());
-            AddParam(cmd, "@N", t.Nombre.Trim());
-            AddParam(cmd, "@D", t.Direccion.Trim());
-            AddParam(cmd, "@CI", t.Ciudad.Trim());
-            AddParam(cmd, "@TE", t.Telefono.Trim());
-            AddParam(cmd, "@FA", t.Fax.Trim());
-            AddParam(cmd, "@UI", t.UsuarioIngreso > 0 ? t.UsuarioIngreso : usuarioId);
+            AddParam(cmd, "@T", key);
+            AddParam(cmd, "@DV", FitLength(t.Digito.ToUpperInvariant(), 1));
+            AddParam(cmd, "@N", FitLength(t.Nombre, 45));
+            AddParam(cmd, "@D", FitLength(t.Direccion, 60));
+            AddParam(cmd, "@CI", FitLength(t.Ciudad, 30));
+            AddParam(cmd, "@TE", FitLength(t.Telefono, 25));
+            AddParam(cmd, "@FA", FitLength(t.Fax, 25));
+            AddParam(cmd, "@UI", origIngreso);
             AddParam(cmd, "@UM", usuarioId);
+            if (caps.HasCatalogActivoColumn) AddParam(cmd, "@AC", t.Activo ? "1" : "0");
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, usuarioId, "CATALOGOS", "DBTRANSP", key, exists ? "MODIFICAR" : "CREAR", $"Nombre={FitLength(t.Nombre, 45)}, Activo={t.Activo}", ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
     public Task DeleteTransportistaAsync(string rut, CancellationToken ct = default)
-        => DeleteByKeyAsync("DBTRANSP", "TRANSP", rut.Trim(), ct);
+        => SafeDeleteCatalogAsync("TRANSP", "DBTRANSP", "TRANSP", rut.Trim(), null, ct);
+
+    public Task DeleteTransportistaAsync(string rut, short actorId, CancellationToken ct = default)
+        => SafeDeleteCatalogAsync("TRANSP", "DBTRANSP", "TRANSP", rut.Trim(), actorId, ct);
 
     // --- Camiones ---
-    public async Task<List<Camion>> GetCamionesAsync(string? filtroPatente = null, CancellationToken ct = default)
+    public Task<List<Camion>> GetCamionesAsync(string? filtroPatente = null, CancellationToken ct = default)
+        => GetCamionesAsync(filtroPatente, soloActivos: false, ct);
+
+    public async Task<List<Camion>> GetCamionesAsync(string? filtroPatente, bool soloActivos, CancellationToken ct = default)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         var list = new List<Camion>();
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        string sql = string.IsNullOrWhiteSpace(filtroPatente)
-            ? "SELECT PATENTE, ACOPLADO, TRANSP, CHOFER, TMOP, LARGO, TARA, FTARA, HTARA, TARAREG, FTARAREG, NDIAS, USUAING, USUAMOD FROM DBCAMIONES ORDER BY PATENTE"
-            : "SELECT PATENTE, ACOPLADO, TRANSP, CHOFER, TMOP, LARGO, TARA, FTARA, HTARA, TARAREG, FTARAREG, NDIAS, USUAING, USUAMOD FROM DBCAMIONES WHERE UPPER(PATENTE) CONTAINING @F ORDER BY PATENTE";
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        var whereParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(filtroPatente)) whereParts.Add("UPPER(TRIM(PATENTE)) CONTAINING @F");
+        if (soloActivos && caps.HasCatalogActivoColumn) whereParts.Add("COALESCE(ACTIVO, '1') = '1'");
+        string whereClause = whereParts.Count > 0 ? " WHERE " + string.Join(" AND ", whereParts) : string.Empty;
+        string sql = $"SELECT PATENTE, ACOPLADO, TRANSP, CHOFER, TMOP, LARGO, TARA, FTARA, HTARA, TARAREG, FTARAREG, NDIAS, USUAING, USUAMOD{actCol} FROM DBCAMIONES{whereClause} ORDER BY PATENTE";
         await using var cmd = new FbCommand(sql, conn);
         if (!string.IsNullOrWhiteSpace(filtroPatente))
         {
@@ -581,7 +808,7 @@ public sealed class CatalogRepository
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
-            list.Add(MapCamion(r));
+            list.Add(MapCamion(r, caps.HasCatalogActivoColumn));
         }
         return list;
     }
@@ -593,44 +820,156 @@ public sealed class CatalogRepository
         {
             return null;
         }
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var cmd = new FbCommand("SELECT PATENTE, ACOPLADO, TRANSP, CHOFER, TMOP, LARGO, TARA, FTARA, HTARA, TARAREG, FTARAREG, NDIAS, USUAING, USUAMOD FROM DBCAMIONES WHERE PATENTE = @P", conn);
+        string actCol = caps.HasCatalogActivoColumn ? ", COALESCE(ACTIVO, '1') AS ACTIVO" : string.Empty;
+        await using var cmd = new FbCommand($"SELECT FIRST 1 PATENTE, ACOPLADO, TRANSP, CHOFER, TMOP, LARGO, TARA, FTARA, HTARA, TARAREG, FTARAREG, NDIAS, USUAING, USUAMOD{actCol} FROM DBCAMIONES WHERE UPPER(TRIM(PATENTE)) = @P", conn);
         AddParam(cmd, "@P", pat);
         await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        return await r.ReadAsync(ct).ConfigureAwait(false) ? MapCamion(r) : null;
+        return await r.ReadAsync(ct).ConfigureAwait(false) ? MapCamion(r, caps.HasCatalogActivoColumn) : null;
     }
 
     public async Task SaveCamionAsync(Camion c, short usuarioId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(c);
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         string pat = ChileanValidators.NormalizarPatente(c.Patente);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
-            await using var cmd = new FbCommand("""
-                UPDATE OR INSERT INTO DBCAMIONES (PATENTE, ACOPLADO, TRANSP, CHOFER, TMOP, LARGO, TARA, FTARA, HTARA, TARAREG, FTARAREG, NDIAS, USUAING, USUAMOD)
-                VALUES (@P, @AC, @TR, @CH, @TM, @LA, @TA, @FT, @HT, @TRG, @FTRG, @ND, @UI, @UM)
+            bool exists = await ExistsByKeyAsync(conn, tx, "DBCAMIONES", "PATENTE", pat, ct).ConfigureAwait(false);
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId,
+                exists ? AccionAutorizacion.ModificarRegistro : AccionAutorizacion.AgregarRegistro, ct).ConfigureAwait(false);
+            short origIngreso = c.UsuarioIngreso > 0 ? c.UsuarioIngreso : await ResolveExistingIngresoAsync(conn, tx, "DBCAMIONES", "PATENTE", pat, usuarioId, ct).ConfigureAwait(false);
+
+            string actCol = caps.HasCatalogActivoColumn ? ", ACTIVO" : string.Empty;
+            string actVal = caps.HasCatalogActivoColumn ? ", @AC" : string.Empty;
+            await using var cmd = new FbCommand($"""
+                UPDATE OR INSERT INTO DBCAMIONES (PATENTE, ACOPLADO, TRANSP, CHOFER, TMOP, LARGO, TARA, FTARA, HTARA, TARAREG, FTARAREG, NDIAS, USUAING, USUAMOD{actCol})
+                VALUES (@P, @ACOP, @TR, @CH, @TM, @LA, @TA, @FT, @HT, @TRG, @FTRG, @ND, @UI, @UM{actVal})
                 MATCHING (PATENTE)
                 """, conn, tx);
             AddParam(cmd, "@P", pat);
-            AddParam(cmd, "@AC", ChileanValidators.NormalizarPatente(c.Acoplado));
-            AddParam(cmd, "@TR", c.Transportista.Trim());
-            AddParam(cmd, "@CH", c.Chofer.Trim());
+            AddParam(cmd, "@ACOP", ChileanValidators.NormalizarPatente(c.Acoplado));
+            AddParam(cmd, "@TR", FitLength(c.Transportista, 10));
+            AddParam(cmd, "@CH", FitLength(c.Chofer, 35));
             AddParam(cmd, "@TM", c.TipoMop);
             AddParam(cmd, "@LA", c.Largo);
             AddParam(cmd, "@TA", c.Tara);
             AddParam(cmd, "@FT", c.FechaTara);
-            AddParam(cmd, "@HT", c.HoraTara);
+            AddParam(cmd, "@HT", FitLength(c.HoraTara, 5));
             AddParam(cmd, "@TRG", c.TaraRegistrada ? "1" : "0");
             AddParam(cmd, "@FTRG", c.FechaTaraRegistrada);
             AddParam(cmd, "@ND", c.DiasValidez);
-            AddParam(cmd, "@UI", c.UsuarioIngreso > 0 ? c.UsuarioIngreso : usuarioId);
+            AddParam(cmd, "@UI", origIngreso);
             AddParam(cmd, "@UM", usuarioId);
+            if (caps.HasCatalogActivoColumn) AddParam(cmd, "@AC", c.Activo ? "1" : "0");
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, usuarioId, "CATALOGOS", "DBCAMIONES", pat, exists ? "MODIFICAR" : "CREAR", $"Tara={c.Tara}, Activo={c.Activo}", ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
     public Task DeleteCamionAsync(string patente, CancellationToken ct = default)
-        => DeleteByKeyAsync("DBCAMIONES", "PATENTE", ChileanValidators.NormalizarPatente(patente), ct);
+        => SafeDeleteCatalogAsync("CAMION", "DBCAMIONES", "PATENTE", ChileanValidators.NormalizarPatente(patente), null, ct);
+
+    public Task DeleteCamionAsync(string patente, short actorId, CancellationToken ct = default)
+        => SafeDeleteCatalogAsync("CAMION", "DBCAMIONES", "PATENTE", ChileanValidators.NormalizarPatente(patente), actorId, ct);
+
+    public async Task SetCatalogActivoAsync(string entityKind, string keyValue, bool activo, short actorId, CancellationToken ct = default)
+    {
+        (string table, string keyCol) = ResolveCatalogTable(entityKind);
+        string cleanKey = entityKind.Equals("CAMION", StringComparison.OrdinalIgnoreCase)
+            ? ChileanValidators.NormalizarPatente(keyValue)
+            : keyValue.Trim().ToUpperInvariant();
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
+        if (!caps.HasCatalogActivoColumn)
+        {
+            throw new InvalidOperationException("La base conectada no dispone de columna ACTIVO en catálogos (esquema remoto legacy sin migrar).");
+        }
+
+        await _db.ExecuteInTransactionAsync(async (conn, tx) =>
+        {
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId, AccionAutorizacion.ModificarRegistro, ct).ConfigureAwait(false);
+            await using var cmd = new FbCommand($"UPDATE {table} SET ACTIVO = @AC, USUAMOD = @UM WHERE UPPER(TRIM({keyCol})) = @K", conn, tx);
+            AddParam(cmd, "@AC", activo ? "1" : "0");
+            AddParam(cmd, "@UM", actorId);
+            AddParam(cmd, "@K", cleanKey);
+            int affected = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            if (affected == 0)
+            {
+                throw new InvalidOperationException($"No existe el registro '{cleanKey}' en {table}.");
+            }
+            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, actorId, "CATALOGOS", table, cleanKey, activo ? "ACTIVAR" : "DESACTIVAR", $"Activo={activo}", ct).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
+    }
+
+    public async Task<int> GetCatalogUsageCountAsync(string entityKind, string keyValue, CancellationToken ct = default)
+    {
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        return await GetCatalogUsageCountInternalAsync(conn, null, entityKind, keyValue, ct).ConfigureAwait(false);
+    }
+
+    public async Task<List<CatalogUsageEntry>> GetCatalogUsageHistoryAsync(string entityKind, string keyValue, int maxRows = 100, CancellationToken ct = default)
+    {
+        string pesajeCol = entityKind.ToUpperInvariant() switch
+        {
+            "CLIENTE" => "CLIENTE",
+            "PRODUCTO" => "PRODUCTO",
+            "ORIGEN" => "ORIGEN",
+            "DESTINO" => "DESTINO",
+            "CHOFER" => "CHOFER",
+            "TRANSP" => "TRANSP",
+            "CAMION" => "PATENTE",
+            _ => throw new ArgumentException("Tipo de catálogo no reconocido.", nameof(entityKind))
+        };
+        string cleanKey = entityKind.Equals("CAMION", StringComparison.OrdinalIgnoreCase)
+            ? ChileanValidators.NormalizarPatente(keyValue)
+            : keyValue.Trim().ToUpperInvariant();
+        if (cleanKey.Length == 0) return [];
+
+        var list = new List<CatalogUsageEntry>();
+        await using FbConnection conn = await _db.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = _db.CreateCommand($"""
+            SELECT FIRST {Math.Clamp(maxRows, 1, 500)} FLPESAJE, COALESCE(FECHASAL, FECHAING) AS FECHAREF, PATENTE, TPESAJE, NETO, ANULADO
+            FROM DBPESAJES
+            WHERE UPPER(TRIM({pesajeCol})) = @K
+            ORDER BY FLPESAJE DESC
+            """, conn);
+        AddParam(cmd, "@K", cleanKey);
+        await using FbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+        {
+            list.Add(new CatalogUsageEntry(
+                GetInt(r, "FLPESAJE"),
+                GetDate(r, "FECHAREF") ?? DateTime.Today,
+                GetStr(r, "PATENTE"),
+                TicketCustomizationHelper.FormatTipoPesajeNombre((TipoPesaje)GetShort(r, "TPESAJE", 1)),
+                GetInt(r, "NETO"),
+                GetFlag(r, "ANULADO"),
+                "HISTÓRICO"));
+        }
+
+        await using var trCmd = _db.CreateCommand($"""
+            SELECT FIRST 50 FLPESAJE, FECHAING, PATENTE, TPESAJE
+            FROM DBTRANSITO
+            WHERE UPPER(TRIM({pesajeCol})) = @K
+            ORDER BY FLPESAJE DESC
+            """, conn);
+        AddParam(trCmd, "@K", cleanKey);
+        await using FbDataReader trR = await trCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await trR.ReadAsync(ct).ConfigureAwait(false))
+        {
+            list.Add(new CatalogUsageEntry(
+                GetInt(trR, "FLPESAJE"),
+                GetDate(trR, "FECHAING") ?? DateTime.Today,
+                GetStr(trR, "PATENTE"),
+                TicketCustomizationHelper.FormatTipoPesajeNombre((TipoPesaje)GetShort(trR, "TPESAJE", 1)),
+                0,
+                false,
+                "EN PROCESO"));
+        }
+        return list;
+    }
 
     public async Task<List<TipoCarga>> GetTiposCargaAsync(CancellationToken ct = default)
     {
@@ -664,34 +1003,121 @@ public sealed class CatalogRepository
         }, ct).ConfigureAwait(false);
     }
 
-    private async Task SaveCodeDescripAsync(string table, string keyCol, string key, string descrip, short usuaIng, short usuarioId, CancellationToken ct)
+    private async Task SaveCodeDescripAsync(string table, string keyCol, string key, string descrip, bool activo, short usuaIng, short usuarioId, CancellationToken ct)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
+            bool exists = await ExistsByKeyAsync(conn, tx, table, keyCol, key, ct).ConfigureAwait(false);
+            await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, usuarioId,
+                exists ? AccionAutorizacion.ModificarRegistro : AccionAutorizacion.AgregarRegistro, ct).ConfigureAwait(false);
+            short origIngreso = usuaIng > 0 ? usuaIng : await ResolveExistingIngresoAsync(conn, tx, table, keyCol, key, usuarioId, ct).ConfigureAwait(false);
+
+            string actCol = caps.HasCatalogActivoColumn ? ", ACTIVO" : string.Empty;
+            string actVal = caps.HasCatalogActivoColumn ? ", @AC" : string.Empty;
             await using var cmd = new FbCommand($"""
-                UPDATE OR INSERT INTO {table} ({keyCol}, DESCRIP, USUAING, USUAMOD)
-                VALUES (@K, @D, @UI, @UM)
+                UPDATE OR INSERT INTO {table} ({keyCol}, DESCRIP, USUAING, USUAMOD{actCol})
+                VALUES (@K, @D, @UI, @UM{actVal})
                 MATCHING ({keyCol})
                 """, conn, tx);
             AddParam(cmd, "@K", key);
             AddParam(cmd, "@D", descrip);
-            AddParam(cmd, "@UI", usuaIng > 0 ? usuaIng : usuarioId);
+            AddParam(cmd, "@UI", origIngreso);
             AddParam(cmd, "@UM", usuarioId);
+            if (caps.HasCatalogActivoColumn) AddParam(cmd, "@AC", activo ? "1" : "0");
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, usuarioId, "CATALOGOS", table, key, exists ? "MODIFICAR" : "CREAR", $"Descrip={descrip}, Activo={activo}", ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
-    private async Task DeleteByKeyAsync(string table, string keyCol, string keyValue, CancellationToken ct)
+    private async Task SafeDeleteCatalogAsync(string entityKind, string table, string keyCol, string keyValue, short? actorId, CancellationToken ct)
     {
+        DatabaseCapabilities caps = await _db.GetCapabilitiesAsync(ct).ConfigureAwait(false);
         await _db.ExecuteInTransactionAsync(async (conn, tx) =>
         {
-            await using var cmd = new FbCommand($"DELETE FROM {table} WHERE {keyCol} = @K", conn, tx);
-            AddParam(cmd, "@K", keyValue);
+            if (actorId.HasValue)
+            {
+                await SecurityRepository.AuthorizeActorInternalAsync(conn, tx, _db.CurrentUserProvider, actorId.Value, AccionAutorizacion.EliminarRegistro, ct).ConfigureAwait(false);
+            }
+            else if (_db.CurrentUserProvider?.Invoke() is { } sessionUser && !PermissionService.EstaAutorizado(sessionUser, AccionAutorizacion.EliminarRegistro))
+            {
+                throw new UnauthorizedAccessException($"Permiso RBAC requerido: {AccionAutorizacion.EliminarRegistro}.");
+            }
+
+            int usageCount = await GetCatalogUsageCountInternalAsync(conn, tx, entityKind, keyValue, ct).ConfigureAwait(false);
+            if (usageCount > 0)
+            {
+                throw new InvalidOperationException(
+                    $"No se puede eliminar '{keyValue}' porque está asociado a {usageCount:N0} registro(s) histórico(s) o en tránsito. " +
+                    "Utilice 'Desactivar' para ocultarlo en nuevos pesajes sin perder trazabilidad.");
+            }
+
+            await using var cmd = new FbCommand($"DELETE FROM {table} WHERE UPPER(TRIM({keyCol})) = @K", conn, tx);
+            AddParam(cmd, "@K", keyValue.ToUpperInvariant());
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            short auditUser = actorId ?? _db.CurrentUserProvider?.Invoke()?.Id ?? 0;
+            await SecurityRepository.InsertAuditInternalAsync(conn, tx, caps, auditUser, "CATALOGOS", table, keyValue, "ELIMINAR", "Eliminado físicamente sin referencias históricas", ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
-    private static Cliente MapCliente(FbDataReader r) => new()
+    private static (string Table, string KeyCol) ResolveCatalogTable(string entityKind) => entityKind.ToUpperInvariant() switch
+    {
+        "CLIENTE" => ("DBCLIENTES", "RUT"),
+        "PRODUCTO" => ("DBPRODUCTOS", "PRODUCTO"),
+        "ORIGEN" => ("DBORIGEN", "ORIGEN"),
+        "DESTINO" => ("DBDESTINOS", "DESTINO"),
+        "CHOFER" => ("DBCHOFERES", "CHOFER"),
+        "TRANSP" => ("DBTRANSP", "TRANSP"),
+        "CAMION" => ("DBCAMIONES", "PATENTE"),
+        _ => throw new ArgumentException("Tipo de catálogo no reconocido.", nameof(entityKind))
+    };
+
+    private static async Task<bool> ExistsByKeyAsync(FbConnection conn, FbTransaction tx, string table, string keyCol, string keyValue, CancellationToken ct)
+    {
+        await using var cmd = new FbCommand($"SELECT COUNT(*) FROM {table} WHERE UPPER(TRIM({keyCol})) = @K", conn, tx);
+        AddParam(cmd, "@K", keyValue.ToUpperInvariant());
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) > 0;
+    }
+
+    private static async Task<short> ResolveExistingIngresoAsync(FbConnection conn, FbTransaction tx, string table, string keyCol, string keyValue, short fallback, CancellationToken ct)
+    {
+        await using var cmd = new FbCommand($"SELECT FIRST 1 USUAING FROM {table} WHERE UPPER(TRIM({keyCol})) = @K", conn, tx);
+        AddParam(cmd, "@K", keyValue.ToUpperInvariant());
+        object? val = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        short existing = val is null or DBNull ? (short)0 : Convert.ToInt16(val, CultureInfo.InvariantCulture);
+        return existing > 0 ? existing : fallback;
+    }
+
+    private static async Task<int> GetCatalogUsageCountInternalAsync(FbConnection conn, FbTransaction? tx, string entityKind, string keyValue, CancellationToken ct)
+    {
+        string clean = entityKind.Equals("CAMION", StringComparison.OrdinalIgnoreCase)
+            ? ChileanValidators.NormalizarPatente(keyValue)
+            : keyValue.Trim().ToUpperInvariant();
+        if (clean.Length == 0) return 0;
+
+        async Task<int> CountAsync(string sql)
+        {
+            await using var cmd = new FbCommand(sql, conn, tx);
+            AddParam(cmd, "@K", clean);
+            return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+        }
+
+        return entityKind.ToUpperInvariant() switch
+        {
+            "CLIENTE" => await CountAsync("SELECT (SELECT COUNT(*) FROM DBPESAJES WHERE UPPER(TRIM(CLIENTE)) = @K) + (SELECT COUNT(*) FROM DBTRANSITO WHERE UPPER(TRIM(CLIENTE)) = @K) + (SELECT COUNT(*) FROM DBTRAN_ANUL WHERE UPPER(TRIM(CLIENTE)) = @K) FROM RDB$DATABASE").ConfigureAwait(false),
+            "PRODUCTO" => await CountAsync("SELECT (SELECT COUNT(*) FROM DBPESAJES WHERE UPPER(TRIM(PRODUCTO)) = @K) + (SELECT COUNT(*) FROM DBTRANSITO WHERE UPPER(TRIM(PRODUCTO)) = @K) + (SELECT COUNT(*) FROM DBTRAN_ANUL WHERE UPPER(TRIM(PRODUCTO)) = @K) FROM RDB$DATABASE").ConfigureAwait(false),
+            "ORIGEN" => await CountAsync("SELECT (SELECT COUNT(*) FROM DBPESAJES WHERE UPPER(TRIM(ORIGEN)) = @K) + (SELECT COUNT(*) FROM DBTRANSITO WHERE UPPER(TRIM(ORIGEN)) = @K) FROM RDB$DATABASE").ConfigureAwait(false),
+            "DESTINO" => await CountAsync("SELECT (SELECT COUNT(*) FROM DBPESAJES WHERE UPPER(TRIM(DESTINO)) = @K) + (SELECT COUNT(*) FROM DBTRANSITO WHERE UPPER(TRIM(DESTINO)) = @K) + (SELECT COUNT(*) FROM DBTRAN_ANUL WHERE UPPER(TRIM(DESTINO)) = @K) FROM RDB$DATABASE").ConfigureAwait(false),
+            "CHOFER" => await CountAsync("SELECT (SELECT COUNT(*) FROM DBPESAJES WHERE UPPER(TRIM(CHOFER)) = @K) + (SELECT COUNT(*) FROM DBTRANSITO WHERE UPPER(TRIM(CHOFER)) = @K) + (SELECT COUNT(*) FROM DBMOPPJES WHERE UPPER(TRIM(CHOFER)) = @K) FROM RDB$DATABASE").ConfigureAwait(false),
+            "TRANSP" => await CountAsync("SELECT (SELECT COUNT(*) FROM DBPESAJES WHERE UPPER(TRIM(TRANSP)) = @K) + (SELECT COUNT(*) FROM DBTRANSITO WHERE UPPER(TRIM(TRANSP)) = @K) + (SELECT COUNT(*) FROM DBCAMIONES WHERE UPPER(TRIM(TRANSP)) = @K) + (SELECT COUNT(*) FROM DBMOPPJES WHERE UPPER(TRIM(TRANSP)) = @K) FROM RDB$DATABASE").ConfigureAwait(false),
+            "CAMION" => await CountAsync("SELECT (SELECT COUNT(*) FROM DBPESAJES WHERE UPPER(TRIM(PATENTE)) = @K OR UPPER(TRIM(ACOPLADO)) = @K) + (SELECT COUNT(*) FROM DBTRANSITO WHERE UPPER(TRIM(PATENTE)) = @K OR UPPER(TRIM(ACOPLADO)) = @K) + (SELECT COUNT(*) FROM DBTRAN_ANUL WHERE UPPER(TRIM(PATENTE)) = @K) + (SELECT COUNT(*) FROM DBMOPPJES WHERE UPPER(TRIM(PATENTE)) = @K) FROM RDB$DATABASE").ConfigureAwait(false),
+            _ => 0
+        };
+    }
+
+    private static Cliente MapCliente(FbDataReader r, bool hasActivo) => new()
     {
         Rut = GetStr(r, "RUT"),
         Digito = GetStr(r, "DIGITO"),
@@ -703,11 +1129,12 @@ public sealed class CatalogRepository
         Telefono = GetStr(r, "TELEFONO"),
         Fax = GetStr(r, "FAX"),
         Casilla = GetStr(r, "CASILLA"),
+        Activo = !hasActivo || GetFlag(r, "ACTIVO", true),
         UsuarioIngreso = GetShort(r, "USUAING"),
         UsuarioModificacion = GetShort(r, "USUAMOD")
     };
 
-    private static Camion MapCamion(FbDataReader r) => new()
+    private static Camion MapCamion(FbDataReader r, bool hasActivo) => new()
     {
         Patente = GetStr(r, "PATENTE"),
         Acoplado = GetStr(r, "ACOPLADO"),
@@ -721,6 +1148,7 @@ public sealed class CatalogRepository
         TaraRegistrada = GetFlag(r, "TARAREG"),
         FechaTaraRegistrada = GetDate(r, "FTARAREG"),
         DiasValidez = GetShort(r, "NDIAS"),
+        Activo = !hasActivo || GetFlag(r, "ACTIVO", true),
         UsuarioIngreso = GetShort(r, "USUAING"),
         UsuarioModificacion = GetShort(r, "USUAMOD")
     };

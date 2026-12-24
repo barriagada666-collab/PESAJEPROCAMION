@@ -46,7 +46,8 @@ public static class DataExporter
             report.TotalsRow,
             report.FolioColumnIndex,
             boldCols,
-            largerBoldCols);
+            largerBoldCols,
+            report.Landscape);
     }
 
     public static void ExportStandardReportToXlsx(string filePath, StandardTableReport report)
@@ -170,12 +171,15 @@ public static class DataExporter
                     ["Filtro Proveedor/Origen", string.IsNullOrWhiteSpace(filter.ProveedorOrigen) ? "(Todos)" : filter.ProveedorOrigen, "Segmentación origen / proveedor"],
                     ["Filtro Cliente", string.IsNullOrWhiteSpace(filter.Cliente) ? "(Todos)" : filter.Cliente, "Segmentación por cliente"],
                     ["Filtro Producto", string.IsNullOrWhiteSpace(filter.Producto) ? "(Todos)" : filter.Producto, "Segmentación por material"],
-                    ["Total Tickets Filtrados", analytics.Kpis.TotalTickets, $"Activos: {analytics.Kpis.TicketsActivos} | Anulados: {analytics.Kpis.TicketsAnulados}"],
+                    ["Filtro Destino / Transp. / Chofer", $"{filter.Destino ?? "(Todos)"} / {filter.Transportista ?? "(Todos)"} / {filter.Chofer ?? "(Todos)"}", "Filtros operativos adicionales"],
+                    ["Total Tickets Filtrados", analytics.Kpis.TotalTickets, $"Activos: {analytics.Kpis.TicketsActivos} | En Proceso: {analytics.Kpis.TicketsEnProceso} | Anulados: {analytics.Kpis.TicketsAnulados}"],
+                    ["Vehículos Únicos", analytics.Kpis.CantidadVehiculosUnicos, $"Divisiones en rango: {analytics.Kpis.DivisionesDerivadas}"],
+                    ["Recepciones / Despachos / Mov. Int.", $"{analytics.Kpis.RecepcionesToneladas:N2} t / {analytics.Kpis.DespachosToneladas:N2} t / {analytics.Kpis.MovInternosToneladas:N2} t", $"Conteos: {analytics.Kpis.RecepcionesCount} / {analytics.Kpis.DespachosCount} / {analytics.Kpis.MovInternosCount}"],
                     ["Total Fardos", analytics.Kpis.TotalFardos, "Cantidad numérica acumulada"],
-                    ["Total Bruto (kg)", analytics.Kpis.TotalBrutoKg, "Acumulado bruto activo"],
-                    ["Total Tara (kg)", analytics.Kpis.TotalTaraKg, "Acumulado tara activa"],
+                    ["Total Bruto (kg)", analytics.Kpis.TotalBrutoKg, "Acumulado bruto activo sin doble tara por división"],
+                    ["Total Tara (kg)", analytics.Kpis.TotalTaraKg, "Acumulado tara activa sin doble tara por división"],
                     ["Total Neto (kg)", analytics.Kpis.TotalNetoKg, $"{analytics.Kpis.ToneladasNetas:N2} toneladas"],
-                    ["Promedio Neto / Ticket (kg)", analytics.Kpis.PromedioNetoKg, $"Máx: {analytics.Kpis.MaximoNetoKg:N0} kg | Mín: {analytics.Kpis.MinimoNetoKg:N0} kg"],
+                    ["Promedio Neto / Operación (kg)", analytics.Kpis.PromedioNetoKg, $"Máx: {analytics.Kpis.MaximoNetoKg:N0} kg | Mín: {analytics.Kpis.MinimoNetoKg:N0} kg"],
                     ["Top Patente", analytics.Kpis.TopPatente, "Mayor volumen neto"],
                     ["Top Cliente", analytics.Kpis.TopCliente, "Mayor volumen neto"],
                     ["Top Producto", analytics.Kpis.TopProducto, "Mayor volumen neto"],
@@ -186,7 +190,10 @@ public static class DataExporter
             BuildSegmentSheet("Por_Cliente", "Cliente", analytics.PorCliente),
             BuildSegmentSheet("Por_Proveedor_Origen", "Proveedor / Origen", analytics.PorProveedorOrigen),
             BuildSegmentSheet("Por_Producto", "Producto", analytics.PorProducto),
-            BuildSegmentSheet("Por_Patente", "Patente", analytics.PorPatente)
+            BuildSegmentSheet("Por_Patente", "Patente", analytics.PorPatente),
+            BuildSegmentSheet("Por_Destino", "Destino", analytics.PorDestino),
+            BuildSegmentSheet("Por_Transportista", "Transportista", analytics.PorTransportista),
+            BuildSegmentSheet("Por_Tipo_Pesaje", "Tipo de Pesaje", analytics.PorTipoPesaje)
         };
 
         ExportMultiSheetXlsx(filePath, sheets);
@@ -507,8 +514,9 @@ public static class DataExporter
         string lastCol = ColumnLetters(Math.Max(0, headers.Count - 1));
         int lastRow = Math.Max(1, rows.Count + 1);
         sb.Append(CultureInfo.InvariantCulture, $"<autoFilter ref=\"A1:{lastCol}{lastRow}\"/>");
+        string orientation = headers.Count >= 6 ? "landscape" : "portrait";
         sb.Append("""<pageMargins left="0.25" right="0.25" top="0.35" bottom="0.35" header="0.2" footer="0.2"/>""");
-        sb.Append("""<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>""");
+        sb.Append(CultureInfo.InvariantCulture, $"<pageSetup paperSize=\"9\" orientation=\"{orientation}\" fitToWidth=\"1\" fitToHeight=\"0\"/>");
         sb.Append("</worksheet>");
         return sb.ToString();
     }

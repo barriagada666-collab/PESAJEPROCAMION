@@ -7,6 +7,6 @@
     <ProjectReference Include="..\PesajeProCamion.Domain\PesajeProCamion.Domain.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="System.IO.Ports" Version="10.0.0" />
+    <PackageReference Include="System.IO.Ports" Version="11.0.1" />
   </ItemGroup>
 </Project>

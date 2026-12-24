@@ -217,15 +217,23 @@ public static partial class TicketPrinterService
         if (v.MostrarTiemposOperador)
         {
             sb.AppendLine("------------------------------------------------------------");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"PESO BRUTO          : {p.Bruto,10:N0} kg");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"PESO TARA           : {p.Tara,10:N0} kg {(p.TaraRegistrada ? "(TARA REG.)" : string.Empty)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"PESO NETO           : {(isEnProceso ? 0 : p.Neto),10:N0} kg");
+            sb.AppendLine("------------------------------------------------------------");
             sb.AppendLine(CultureInfo.InvariantCulture, $"ENTRADA             : {p.FechaIngreso:dd/MM/yyyy} {p.HoraIngreso}   OP: {p.NombreUsuarioIngreso}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"SALIDA              : {(isEnProceso ? "EN TRÁNSITO" : $"{p.FechaSalida:dd/MM/yyyy} {p.HoraSalida}")}   OP: {(isEnProceso ? "-" : p.NombreUsuarioSalida)}");
         }
-        sb.AppendLine("------------------------------------------------------------");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"PESO BRUTO          : {p.Bruto,10:N0} Kg");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"PESO TARA           : {p.Tara,10:N0} Kg {(p.TaraRegistrada ? "(TARA REG.)" : string.Empty)}");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"PESO NETO           : {(isEnProceso ? 0 : p.Neto),10:N0} Kg");
+        else
+        {
+            sb.AppendLine("------------------------------------------------------------");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"PESO BRUTO          : {p.Bruto,10:N0} kg");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"PESO TARA           : {p.Tara,10:N0} kg {(p.TaraRegistrada ? "(TARA REG.)" : string.Empty)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"PESO NETO           : {(isEnProceso ? 0 : p.Neto),10:N0} kg");
+        }
         if (v.MostrarObservaciones && (!string.IsNullOrWhiteSpace(p.Observacion1) || !string.IsNullOrWhiteSpace(p.Observacion2)))
         {
+            sb.AppendLine("------------------------------------------------------------");
             sb.AppendLine(CultureInfo.InvariantCulture, $"OBSERVACIONES       : {$"{p.Observacion1} {p.Observacion2}".Trim()}");
         }
         sb.AppendLine("============================================================");
@@ -292,6 +300,13 @@ public static partial class TicketPrinterService
         int rowIndex = 0;
         int pageNum = 0;
         bool totalsDrawn = report.TotalsRow is null;
+
+        doc.BeginPrint += (_, _) =>
+        {
+            rowIndex = 0;
+            pageNum = 0;
+            totalsDrawn = report.TotalsRow is null;
+        };
 
         doc.PrintPage += (_, e) =>
         {
@@ -486,7 +501,8 @@ public static partial class TicketPrinterService
         ArgumentNullException.ThrowIfNull(m);
         ArgumentNullException.ThrowIfNull(bascula);
 
-        var doc = new PrintDocument { DocumentName = $"Boleto_MOP_{m.FolioMop}" };
+        var doc = new PrintDocument { DocumentName = $"Boleto_MOP_{m.FolioMop:D6}" };
+        doc.DefaultPageSettings.Margins = new Margins(36, 36, 36, 36);
         doc.PrintPage += (_, e) =>
         {
             Graphics? g = e.Graphics;
@@ -494,12 +510,114 @@ public static partial class TicketPrinterService
             {
                 return;
             }
-            string raw = BuildRawMopBoletoText(m, bascula, nombreTransp, nombreChofer);
-            using var font = new Font("Consolas", 10.5f, FontStyle.Regular);
-            g.DrawString(raw, font, Brushes.Black, new RectangleF(40, 40, e.MarginBounds.Width, e.MarginBounds.Height));
+            RenderMopBoletoPage(e, g, m, bascula, nombreTransp, nombreChofer);
             e.HasMorePages = false;
         };
         return doc;
+    }
+
+    private static void RenderMopBoletoPage(
+        PrintPageEventArgs e,
+        Graphics g,
+        PesajeMop m,
+        BasculaInfo bascula,
+        string nombreTransp,
+        string nombreChofer)
+    {
+        using var fBanner = new Font("Segoe UI", 14f, FontStyle.Bold);
+        using var fComp = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        using var fFolio = new Font("Segoe UI", 15f, FontStyle.Bold);
+        using var fLbl = new Font("Segoe UI", 9f, FontStyle.Bold);
+        using var fVal = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+        using var fWTitle = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+        using var fWVal = new Font("Segoe UI", 17f, FontStyle.Bold);
+        using var fSmall = new Font("Segoe UI", 8f, FontStyle.Regular);
+
+        using var navyDark = new SolidBrush(Color.FromArgb(8, 45, 69));
+        using var slateHdr = new SolidBrush(Color.FromArgb(6, 57, 83));
+        using var goldBrush = new SolidBrush(Color.FromArgb(204, 169, 105));
+        using var altBg = new SolidBrush(Color.FromArgb(241, 247, 249));
+        using var neonBrush = new SolidBrush(Color.FromArgb(56, 239, 155));
+        using var borderPen = new Pen(Color.FromArgb(180, 200, 210), 1f);
+        using var goldPen = new Pen(Color.FromArgb(204, 169, 105), 2f);
+        using var centerFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+        float left = e.MarginBounds.Left;
+        float y = e.MarginBounds.Top;
+        float width = e.MarginBounds.Width;
+        float bottom = e.MarginBounds.Bottom;
+
+        g.FillRectangle(navyDark, left, y, width, 68f);
+        g.FillRectangle(goldBrush, left, y + 65f, width, 3f);
+        string company = string.IsNullOrWhiteSpace(bascula.NombreEmpresa) ? "BÁSCULA M.O.P." : bascula.NombreEmpresa;
+        bool ok = m.Estado == EstadoNormaMop.DentroDeNorma;
+        using var badgeBg = new SolidBrush(ok ? Color.FromArgb(14, 159, 110) : Color.FromArgb(198, 40, 40));
+        var badgeRect = new RectangleF(left + width - 210f, y + 16f, 196f, 32f);
+        g.FillRectangle(badgeBg, badgeRect);
+        g.DrawString(ok ? "DENTRO DE NORMA M.O.P." : "FUERA DE NORMA M.O.P.", fLbl, Brushes.White, badgeRect, centerFmt);
+        g.DrawString("CONTROL DE EJES — DECRETO SUPREMO N° 158/80", fBanner, Brushes.White, left + 14f, y + 10f);
+        g.DrawString(company, fComp, goldBrush, left + 14f, y + 36f);
+        y += 78f;
+
+        g.FillRectangle(altBg, left, y, width, 36f);
+        g.DrawRectangle(borderPen, left, y, width, 36f);
+        g.DrawString($"N° Folio MOP: {m.FolioMop:D6}", fFolio, navyDark, left + 12f, y + 4f);
+        using var rightFmt = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
+        g.DrawString($"Patente: {m.Patente}   |   Tipo MOP: {m.TipoMop}   |   Largo: {m.Largo} m", fLbl, navyDark, new RectangleF(left + 220f, y, width - 232f, 36f), rightFmt);
+        y += 44f;
+
+        (string L, string V)[] meta =
+        [
+            ("Fecha / Hora", $"{m.Fecha:dd-MM-yyyy} {m.Hora}   |   Folio Pesaje Comercial: {(m.FolioPesaje > 0 ? $"N° {m.FolioPesaje:D6}" : "-")}"),
+            ("Transportista", string.IsNullOrWhiteSpace(nombreTransp) ? m.Transportista : $"{m.Transportista} - {nombreTransp}"),
+            ("Chofer / Guía", $"{(string.IsNullOrWhiteSpace(nombreChofer) ? m.Chofer : nombreChofer)}   |   Guía: {(string.IsNullOrWhiteSpace(m.GuiaDespacho) ? "-" : m.GuiaDespacho)}")
+        ];
+        foreach ((string l, string v) in meta)
+        {
+            g.DrawString($"{l}:", fLbl, slateHdr, left + 6f, y);
+            g.DrawString(v, fVal, Brushes.Black, left + 145f, y);
+            y += 20f;
+        }
+        y += 8f;
+
+        const float boxH = 82f;
+        g.FillRectangle(navyDark, left, y, width, boxH);
+        g.DrawRectangle(goldPen, left, y, width, boxH);
+        float cw = width / 3f;
+        DrawPrintWeightColumn(g, new RectangleF(left, y, cw, boxH), "PESO BRUTO TOTAL", $"{m.Bruto:N0} kg", fWTitle, fWVal, goldBrush, Brushes.White, centerFmt);
+        DrawPrintWeightColumn(g, new RectangleF(left + cw, y, cw, boxH), "MÁXIMO LEGAL", $"{m.Maximo:N0} kg", fWTitle, fWVal, goldBrush, Brushes.White, centerFmt);
+        DrawPrintWeightColumn(g, new RectangleF(left + cw * 2f, y, cw, boxH), "SOBREPESO", $"{m.Sobrepeso:N0} kg", fWTitle, fWVal, goldBrush, ok ? neonBrush : Brushes.OrangeRed, centerFmt);
+        y += boxH + 14f;
+
+        // Tabla Ejes individuales
+        g.FillRectangle(slateHdr, left, y, width, 22f);
+        float[] eCols = [width * 0.14f, width * 0.18f, width * 0.22f, width * 0.22f, width * 0.24f];
+        string[] eHdrs = ["Eje N°", "Tipo Eje", "Peso Medido (kg)", "Límite Legal (kg)", "Estado"];
+        float cx = left;
+        for (int i = 0; i < eHdrs.Length; i++)
+        {
+            g.DrawString(eHdrs[i], fLbl, Brushes.White, cx + 6f, y + 3f);
+            cx += eCols[i];
+        }
+        y += 22f;
+
+        for (int i = 0; i < m.Detalles.Count && y + 22f < bottom - 36f; i++)
+        {
+            PesajeMopDetalle d = m.Detalles[i];
+            if (i % 2 == 1) g.FillRectangle(altBg, left, y, width, 20f);
+            int exc = Math.Max(0, d.EjePeso - d.EjeLimite);
+            string st = exc > 0 ? $"EXCESO (+{exc:N0} kg)" : "NORMAL";
+            string[] vals = [d.EjeNumero.ToString(CultureInfo.InvariantCulture), d.EjeTipo.ToString(CultureInfo.InvariantCulture), $"{d.EjePeso:N0}", $"{d.EjeLimite:N0}", st];
+            cx = left;
+            for (int c = 0; c < vals.Length; c++)
+            {
+                g.DrawString(vals[c], exc > 0 && c == 4 ? fLbl : fVal, exc > 0 && c == 4 ? Brushes.DarkRed : Brushes.Black, cx + 6f, y + 2f);
+                cx += eCols[c];
+            }
+            y += 20f;
+        }
+
+        g.DrawString($"PesajeProCamion — Boleto Control de Ejes D.S. N° 158/80 — Emitido {DateTime.Now:dd/MM/yyyy HH:mm}", fSmall, slateHdr, left, bottom - 16f);
     }
 
     /// <summary>
@@ -647,7 +765,7 @@ public static partial class TicketPrinterService
         g.DrawLine(divPen, left + colW, y + 12f, left + colW, y + weightsH - 12f);
         g.DrawLine(divPen, left + colW * 2f, y + 12f, left + colW * 2f, y + weightsH - 12f);
 
-        DrawPrintWeightColumn(g, new RectangleF(left, y, colW, weightsH), p.TaraRegistrada ? "PESO BRUTO" : "PESO BRUTO", $"{p.Bruto:N0} kg", fWeightLbl, fWeightBt, goldBrush, Brushes.White, centerFmt);
+        DrawPrintWeightColumn(g, new RectangleF(left, y, colW, weightsH), "PESO BRUTO", $"{p.Bruto:N0} kg", fWeightLbl, fWeightBt, goldBrush, Brushes.White, centerFmt);
         DrawPrintWeightColumn(g, new RectangleF(left + colW, y, colW, weightsH), p.TaraRegistrada ? "PESO TARA (REG.)" : "PESO TARA", $"{p.Tara:N0} kg", fWeightLbl, fWeightBt, goldBrush, Brushes.White, centerFmt);
         DrawPrintWeightColumn(g, new RectangleF(left + colW * 2f, y, colW, weightsH), "PESO NETO", isEnProceso ? "PENDIENTE" : $"{p.Neto:N0} kg", fWeightLbl, fWeightNeto, goldBrush, neonBrush, centerFmt);
         y += weightsH + 14f;
@@ -680,7 +798,8 @@ public static partial class TicketPrinterService
                     ty += 8f;
                 }
                 g.DrawString("OBSERVACIONES:", fFieldLbl, mutedBrush, left + 14f, ty + 2f);
-                g.DrawString(pay.Observaciones, fFieldVal, Brushes.Black, new RectangleF(left + 144f, ty + 2f, width - 160f, 34f));
+                using var obsFmt = new StringFormat { Trimming = StringTrimming.EllipsisWord };
+                g.DrawString(pay.Observaciones, fFieldVal, Brushes.Black, new RectangleF(left + 144f, ty + 2f, width - 160f, 38f), obsFmt);
             }
         }
 

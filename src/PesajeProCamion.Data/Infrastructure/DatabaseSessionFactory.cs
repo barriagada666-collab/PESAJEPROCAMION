@@ -32,7 +32,9 @@ public sealed record DatabaseCapabilities(
     int BasculaNombreMaxLength = 30,
     int BasculaDireccionMaxLength = 30,
     int HwDeviceMaxLength = 12,
-    bool HwPrinterIsInteger = false)
+    bool HwPrinterIsInteger = false,
+    bool HasPesajesFolioOrigen = false,
+    bool HasCatalogActivoColumn = false)
 {
     public bool IsLegacySchema => !HasAuditLog || !HasGenPesaje || !HasLogIngresoId || PasswordMaxLength < 60;
 }
@@ -50,6 +52,9 @@ public sealed class DatabaseSessionFactory
     }
 
     public DatabaseSettings Settings => _settings;
+
+    /// <summary>Proveedor opcional del usuario autenticado en UI para reforzar autorización RBAC en capa de datos.</summary>
+    public Func<Domain.Entities.Usuario?>? CurrentUserProvider { get; set; }
 
     public FbCommand CreateCommand(string sql, FbConnection conn, FbTransaction? tx = null)
     {
@@ -116,6 +121,8 @@ public sealed class DatabaseSessionFactory
         int bascDirLen = await GetColumnLengthAsync(conn, "DBBASCULAS", "DIRECCION", 30, ct).ConfigureAwait(false);
         int hwDevLen = await GetColumnLengthAsync(conn, "DBHWSETUP", "DEVICE", 12, ct).ConfigureAwait(false);
         bool hwPrinterInt = await IsIntegerColumnAsync(conn, "DBHWSETUP", "PRINTER", ct).ConfigureAwait(false);
+        bool hasPesajesFolioOrigen = await ColumnExistsAsync(conn, "DBPESAJES", "FOLIO_ORIGEN", ct).ConfigureAwait(false);
+        bool hasCatalogActivo = await ColumnExistsAsync(conn, "DBCLIENTES", "ACTIVO", ct).ConfigureAwait(false);
 
         return new DatabaseCapabilities(
             HasAuditLog: hasAudit,
@@ -142,58 +149,76 @@ public sealed class DatabaseSessionFactory
             BasculaNombreMaxLength: bascNombreLen,
             BasculaDireccionMaxLength: bascDirLen,
             HwDeviceMaxLength: hwDevLen,
-            HwPrinterIsInteger: hwPrinterInt);
+            HwPrinterIsInteger: hwPrinterInt,
+            HasPesajesFolioOrigen: hasPesajesFolioOrigen,
+            HasCatalogActivoColumn: hasCatalogActivo);
     }
 
-    public async Task ExecuteInTransactionAsync(Func<FbConnection, FbTransaction, Task> action, CancellationToken ct = default)
+    public Task ExecuteInTransactionAsync(Func<FbConnection, FbTransaction, Task> action, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(action);
-        await using FbConnection conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using FbTransaction tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
-        try
+        return ExecuteInTransactionAsync<int>(async (conn, tx) =>
         {
             await action(conn, tx).ConfigureAwait(false);
-            await tx.CommitAsync(ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            try
-            {
-                await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception rbEx)
-            {
-                AppLogger.Warn("SQL", $"No se pudo revertir la transacción Firebird: {rbEx.Message}");
-            }
-            AppLogger.Error("SQL", "Transacción revertida por error de base de datos.", ex);
-            throw;
-        }
+            return 0;
+        }, ct);
     }
 
     public async Task<T> ExecuteInTransactionAsync<T>(Func<FbConnection, FbTransaction, Task<T>> func, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(func);
-        await using FbConnection conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using FbTransaction tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
-        try
+        const int maxAttempts = 8;
+        for (int attempt = 1; ; attempt++)
         {
-            T result = await func(conn, tx).ConfigureAwait(false);
-            await tx.CommitAsync(ct).ConfigureAwait(false);
-            return result;
-        }
-        catch (Exception ex)
-        {
+            await using FbConnection conn = await OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using FbTransaction tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
             try
             {
-                await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                T result = await func(conn, tx).ConfigureAwait(false);
+                await tx.CommitAsync(ct).ConfigureAwait(false);
+                return result;
             }
-            catch (Exception rbEx)
+            catch (FbException fbEx) when (attempt < maxAttempts && IsTransientLockConflict(fbEx))
             {
-                AppLogger.Warn("SQL", $"No se pudo revertir la transacción Firebird: {rbEx.Message}");
+                try
+                {
+                    await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Conexión será cerrada al salir del using
+                }
+                int backoffMs = (attempt * 18) + Random.Shared.Next(8, 36);
+                await Task.Delay(backoffMs, ct).ConfigureAwait(false);
             }
-            AppLogger.Error("SQL", "Transacción revertida por error de base de datos.", ex);
-            throw;
+            catch (Exception ex)
+            {
+                try
+                {
+                    await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception rbEx)
+                {
+                    AppLogger.Warn("SQL", $"No se pudo revertir la transacción Firebird: {rbEx.Message}");
+                }
+                AppLogger.Error("SQL", "Transacción revertida por error de base de datos.", ex);
+                throw;
+            }
         }
+    }
+
+    private static bool IsTransientLockConflict(FbException ex)
+    {
+        // Firebird ISC codes: 335544336 (isc_deadlock / lock conflict), 335544345 (isc_lock_conflict), 335544451 (isc_update_conflict)
+        foreach (FbError err in ex.Errors)
+        {
+            if (err.Number is 335544336 or 335544345 or 335544451)
+            {
+                return true;
+            }
+        }
+        return ex.Message.Contains("lock conflict", StringComparison.OrdinalIgnoreCase) ||
+               ex.Message.Contains("update conflicts with concurrent update", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<bool> TableExistsAsync(FbConnection conn, string table, CancellationToken ct)

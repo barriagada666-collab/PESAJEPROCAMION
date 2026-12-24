@@ -17,6 +17,10 @@ public sealed class ReportFilterCriteria
     public string? Transportista { get; set; }
     public string? Cliente { get; set; }
     public string? Producto { get; set; }
+    public string? Destino { get; set; }
+    public string? Chofer { get; set; }
+    public string? Operador { get; set; }
+    public int? Folio { get; set; }
     public TipoPesaje? TipoPesaje { get; set; }
     public EstadoTicketFiltro Estado { get; set; } = EstadoTicketFiltro.SoloActivos;
     public string? TextoLibre { get; set; }
@@ -38,7 +42,15 @@ public sealed record ReportKpiSummary(
     string TopCliente,
     string TopProducto,
     string TopProveedorOrigen,
-    long TotalFardos = 0);
+    long TotalFardos = 0,
+    int CantidadVehiculosUnicos = 0,
+    int RecepcionesCount = 0,
+    double RecepcionesToneladas = 0.0,
+    int DespachosCount = 0,
+    double DespachosToneladas = 0.0,
+    int MovInternosCount = 0,
+    double MovInternosToneladas = 0.0,
+    int DivisionesDerivadas = 0);
 
 public sealed record SegmentSummaryRow(
     string Clave,
@@ -67,4 +79,10 @@ public sealed class AnalyticsResult
     public required IReadOnlyList<SegmentSummaryRow> PorProducto { get; init; }
     public required IReadOnlyList<SegmentSummaryRow> PorPatente { get; init; }
     public required IReadOnlyList<DailyTrendPoint> TendenciaDiaria { get; init; }
+    public IReadOnlyList<SegmentSummaryRow> PorDestino { get; init; } = [];
+    public IReadOnlyList<SegmentSummaryRow> PorTransportista { get; init; } = [];
+    public IReadOnlyList<SegmentSummaryRow> PorChofer { get; init; } = [];
+    public IReadOnlyList<SegmentSummaryRow> PorOperador { get; init; } = [];
+    public IReadOnlyList<SegmentSummaryRow> PorTipoPesaje { get; init; } = [];
+    public IReadOnlyList<DailyTrendPoint> TendenciaMensual { get; init; } = [];
 }
